@@ -23,7 +23,7 @@ from biologger_sim.io.track_bundle import (
     read_bundle,
     write_bundle,
 )
-from biologger_sim.processors.lab import PostFactoProcessor
+from biologger_sim.processors.lab import PostFactoProcessor, fill_between_logged
 
 T0 = 1_700_000_000.0
 ORIGIN = GeoReference(start=GeoFix(T0, 10.0, -30.0))
@@ -141,6 +141,18 @@ class TestBundleColumns:
         _, cols = read_bundle(tmp_path)
         assert cols["current_up_m_s"] == pytest.approx(np.full(meta["count"], 0.002))
 
+    def test_temperature_after_speed(self, tmp_path: Path) -> None:
+        rows = _rows()
+        rows["temperature_c"] = np.linspace(24.0, 9.5, len(rows))
+        meta = self.write(tmp_path, rows)
+        names = [c["name"] for c in meta["columns"]]
+        assert names[names.index("speed_m_s") + 1] == "temperature_c"
+        units = {c["name"]: c["unit"] for c in meta["columns"]}
+        assert units["temperature_c"] == "degC"
+        _, cols = read_bundle(tmp_path)
+        assert cols["temperature_c"][0] == pytest.approx(24.0)
+        assert np.all(np.diff(cols["temperature_c"]) < 0)
+
     def test_absent_without_a_correction(self, tmp_path: Path) -> None:
         meta = self.write(tmp_path, _rows(with_current=False))
         names = [c["name"] for c in meta["columns"]]
@@ -165,6 +177,22 @@ class TestProcessorColumns:
         flag = proc.batch_results["current_missing"]
         assert flag.dtype == np.float64
         assert flag[0] == 0.0 and flag[-1] == 1.0
+
+
+class TestTemperature:
+    def test_fills_between_logged_values(self) -> None:
+        nan = float("nan")
+        out = fill_between_logged(np.array([nan, 20.0, nan, nan, 17.0, nan]))
+        assert out is not None
+        # held flat at the ends, linear between
+        assert list(out) == pytest.approx([20.0, 20.0, 19.0, 18.0, 17.0, 17.0])
+
+    def test_nothing_logged(self) -> None:
+        assert fill_between_logged(np.full(4, np.nan)) is None
+
+    def test_collected_in_batch_mode(self) -> None:
+        proc = PostFactoProcessor(dr_cfg=DeadReckoningConfig(), georef=ORIGIN, r_exact_mode=True)
+        assert proc.batch_temperature_data == []
 
 
 class TestDeadReckoningStep:

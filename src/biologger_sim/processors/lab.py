@@ -50,6 +50,19 @@ from biologger_sim.functions.rotation import xb, yb
 from biologger_sim.io.zmq_publisher import ZMQPublisher
 
 
+def fill_between_logged(values: NDArray[np.float64]) -> NDArray[np.float64] | None:
+    """Fills the NaNs between logged values by linear interpolation in record order, holding the
+    first and last logged values flat beyond them; None when nothing was logged."""
+    logged = ~np.isnan(values)
+    if not logged.any():
+        return None
+    x = np.arange(len(values))
+    filled: NDArray[np.float64] = np.where(
+        logged, values, np.interp(x, x[logged], values[logged])
+    ).astype(np.float64)
+    return filled
+
+
 class PostFactoProcessor(BiologgerProcessor):
     """
     Post-facto (non-causal) biologger processor for R-compatibility.
@@ -214,6 +227,8 @@ class PostFactoProcessor(BiologgerProcessor):
             [] if r_exact_mode and enable_depth_interpolation else None
         )
         self.batch_velocity_data: list[float] | None = [] if r_exact_mode else None
+        # Water temperature from the tag's external sensor, where the export has it.
+        self.batch_temperature_data: list[float] | None = [] if r_exact_mode else None
         self.batch_timestamps: list[float] | None = [] if r_exact_mode else None
         self.batch_results: dict[str, Any] | None = None  # Store pre-computed results for Pass 2
         self.calibration_complete = False
@@ -469,6 +484,14 @@ class PostFactoProcessor(BiologgerProcessor):
                 depth_arr = depth_smoothed
 
             self.batch_results["Depth"] = depth_arr
+
+        # Water temperature: tags log it at 1 Hz or slower between accelerometer records, so the
+        # gaps are filled by linear interpolation between logged values (held flat before the
+        # first and after the last), as depth is; no smoothing. Absent when nothing was logged.
+        if self.batch_temperature_data:
+            temp_arr = fill_between_logged(np.array(self.batch_temperature_data, dtype=np.float64))
+            if temp_arr is not None:
+                self.batch_results["temperature_c"] = temp_arr
 
             # Calculate vertical velocity (R-style: diff of depth)
             # dat$vertical_velocity <- c(0, diff(dat$Depth))
@@ -1055,6 +1078,14 @@ class PostFactoProcessor(BiologgerProcessor):
                 else float("nan")
             )
 
+            # Extract water temperature (the tag's external sensor), NaN where not logged
+            temperature_raw = safe_float(
+                get_field(record, '"External Temperature"', "External Temperature"),
+                "External Temperature",
+                self.debug_level,
+                self.record_count,
+            )
+
             # Check for validity (R script filters out NaNs in 'int aX')
             is_valid = (
                 not math.isnan(x_accel_raw)
@@ -1071,6 +1102,8 @@ class PostFactoProcessor(BiologgerProcessor):
                     self.batch_depth_data.append(depth_raw)
                 if self.batch_velocity_data is not None:
                     self.batch_velocity_data.append(velocity_raw)
+                if self.batch_temperature_data is not None:
+                    self.batch_temperature_data.append(temperature_raw)
                 if self.batch_timestamps is not None:
                     self.batch_timestamps.append(timestamp)
 
@@ -1221,6 +1254,9 @@ class PostFactoProcessor(BiologgerProcessor):
 
             if "speed_through_water" in res:
                 output["speed_through_water"] = res["speed_through_water"][idx]
+
+            if "temperature_c" in res:
+                output["temperature_c"] = res["temperature_c"][idx]
 
             # Publish to ZMQ if enabled
             if self.zmq_publisher and self.eid is not None and self.sim_id is not None:

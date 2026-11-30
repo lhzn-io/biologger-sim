@@ -75,15 +75,16 @@ COLUMNS: tuple[tuple[str, str, str | None], ...] = (
 )
 ACCEL_SOURCE_COLUMNS = ("X_Accel_rotate", "Y_Accel_rotate", "Z_Accel_rotate")
 # Written after COLUMNS, and only when the run produced their source column: the current the
-# correction applied, the through-water speed dead reckoning used, and the acceleration split into
-# its static (gravity) and dynamic parts. The acceleration's unit is the run's, as for VeDBA
-# (ACCEL_COLUMNS take Provenance.vedba_unit).
+# correction applied, the through-water speed dead reckoning used, the water temperature, and the
+# acceleration split into its static (gravity) and dynamic parts. The acceleration's unit is the
+# run's, as for VeDBA (ACCEL_COLUMNS take Provenance.vedba_unit).
 OPTIONAL_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("current_east_m_s", "m/s", "current_u"),
     ("current_north_m_s", "m/s", "current_v"),
     ("current_up_m_s", "m/s", "current_w"),
     ("current_missing", "flag", "current_missing"),
     ("speed_m_s", "m/s", "speed_through_water"),
+    ("temperature_c", "degC", "temperature_c"),
     ("accel_static_x", "", "X_Static"),
     ("accel_static_y", "", "Y_Static"),
     ("accel_static_z", "", "Z_Static"),
@@ -112,6 +113,10 @@ COLUMN_DESCRIPTIONS = {
     "speed_m_s": (
         "Through-water speed used by dead reckoning, before placement (a fix-pinned track "
         "scales it by the placement step's scale)"
+    ),
+    "temperature_c": (
+        "Water temperature from the tag's external sensor, linearly interpolated between "
+        "logged values (1 Hz or slower); value at sample time"
     ),
 }
 

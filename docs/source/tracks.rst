@@ -296,6 +296,12 @@ them:
      - m/s
      - Through-water speed used by dead reckoning, before placement. A fix-pinned track scales
        it by the placement step's ``scale``. Present whenever the run has a heading
+   * - ``temperature_c``
+     - degC
+     - Water temperature from the tag's external sensor (``temperature_c`` in a standard export,
+       ``External Temperature`` in a Wildlife Computers one), at sample time. Tags log it at 1 Hz
+       or slower, so values between logged ones are linearly interpolated, as depth is; no
+       smoothing. Present when the export has the column and at least one logged value
    * - ``accel_static_x``, ``_y``, ``_z``
      - run's ``vedba`` unit
      - Static (low-passed) acceleration, which points along gravity
