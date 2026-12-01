@@ -376,6 +376,13 @@ mount's own records, and the bundle's pipeline gains an ``orientation`` step (me
 ``per_mount``) listing each mount's start, yaw, angles and record count. The magnetometer's
 hard-iron offset is fitted once for the whole record, since it moves with the tag.
 
+Simulation Mode cannot fit angles from records it has not yet seen, so it takes each mount's
+attachment angles from the config: ``locked_attachment_*_deg`` for the first mount, and the
+entry's own ``locked_attachment_roll_deg`` and ``locked_attachment_pitch_deg`` for each move
+(after its yaw). From an entry's ``start_utc`` on, the accelerometer and offset-corrected
+magnetometer turn by the entry's yaw less ``mount_yaw_deg``, then by its angles. An entry
+without angles turns by its yaw only, with a warning. Lab Mode ignores these per-entry angles.
+
 .. code-block:: yaml
 
    calibration:
@@ -383,6 +390,40 @@ hard-iron offset is fitted once for the whole record, since it moves with the ta
      mount_segments:
        - start_utc: "2026-07-03T09:59:00Z"
          mount_yaw_deg: 54.0
+         locked_attachment_roll_deg: -135.5   # Simulation Mode only
+         locked_attachment_pitch_deg: 20.4
+
+**Finding the moves: detect-mounts.** ``python -m biologger_sim detect-mounts --input
+<standard export>`` reads the record in chunks to 1 Hz means (WHOI.001_20260728, 37.4 M rows at
+50 Hz: 10 s and 1.2 GB on garnet), then:
+
+1. Segments the 10 min median gravity direction (static acceleration as a unit vector) by
+   optimal partitioning: least-squares cost in units of the long-run noise variance (inflated
+   by the residuals' lag-1 autocorrelation) plus ``--penalty`` x ln(blocks) per changepoint
+   (default 4), segments at least 2 h. Each block's model includes a posture offset for its
+   depth class (0-25, 25-50, 50-100, 100-200, 200-400, 400-600, below 600 m) shared by all
+   segments, since swordfish hold a different posture at depth by day than near the surface
+   at night. ``--max-depth-m 50`` segments on shallow records only, a check for animals whose
+   posture at depth varies from day to day; a move made at depth is then placed at the next
+   shallow stretch.
+2. Places each changepoint to the minute and gives a 95% interval from a moving-block
+   bootstrap (60 min blocks) of the minute residuals.
+3. Fits each segment's ``mount_yaw_deg`` in the sim's own convention: the yaw whose pitch,
+   leveled by the segment's attachment angles as Lab Mode levels it, best follows the climb
+   rate (records faster than 0.1 m/s below 5 m), with a 95% interval from a bootstrap over
+   hours.
+4. Checks each changepoint within 24 h each side: the share of steep records
+   (``|pitch| >= 30`` deg) whose pitch has the climb's sign, and the depth-rate speed
+   climb / sin(pitch), each side under its own mount and the after side under the before
+   mount. A **turn** (yaw changes by 20 deg or more) moved the tag's forward axis; a **tilt**
+   changed only the attachment roll and pitch.
+
+It prints the ``calibration`` block, with one ``mount_segments`` entry per turn (tilts
+commented out unless ``--include-tilts``) carrying the mount's attachment angles for
+Simulation Mode, and the evidence tables. On WHOI.002_20260626 it
+finds the move at 2026-07-03 09:58 UTC (127 deg; yaw 185 before, 55 after; sign agreement 1.00
+on both sides under their own mounts, 0.24 after under the old one; speed 0.63 and 0.76 m/s).
+The sensor signs must match the run config (``--sensor-signs``).
 
 **dead_reckoning.speed_model** (Simulation Mode only, because Lab Mode always uses
 ``constant_speed_m_s``):
