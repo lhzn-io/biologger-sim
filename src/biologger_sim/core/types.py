@@ -161,6 +161,11 @@ class MountSegment(BaseModel):
     start_utc: AwareDatetime
     # The tag's rotation about its own z axis from this move on (as mount_yaw_deg).
     mount_yaw_deg: float = 0.0
+    # This mount's attachment roll and pitch, after its yaw, for Simulation Mode (as
+    # locked_attachment_*_deg, which hold before the first move). Lab Mode computes each
+    # mount's angles from its own records and ignores these.
+    locked_attachment_roll_deg: float | None = None
+    locked_attachment_pitch_deg: float | None = None
 
 
 class CalibrationConfig(BaseModel):

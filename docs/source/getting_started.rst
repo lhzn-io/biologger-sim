@@ -33,10 +33,15 @@ Command-Line Interface
    # Write a track bundle from a LAB-mode config (see Tracks and ocean currents)
    python -m biologger_sim export-track --config config/Swordfish-RED001_20220812_19A0564-postfacto.yaml --rate 1
 
+   # Find tag package moves and propose calibration.mount_segments (see Pipelines)
+   python -m biologger_sim detect-mounts --input WHOI.002_20260626-standard.csv
+
 ``--config`` without a subcommand runs ``run``. ``run`` also takes ``--speed``, ``--uncork``
 (no rate limit), ``--stop-at SECONDS``, ``--no-publish-zmq``, ``--topobathykit-url`` and
 ``--set key=value`` overrides. ``export-track`` takes ``--config`` or ``--from-run RUN_DIR``,
-``--rate`` (Hz, default 1), ``--out`` and ``--set``.
+``--rate`` (Hz, default 1), ``--out`` and ``--set``. ``detect-mounts`` takes ``--input``
+(a standard export), ``--sensor-signs``, ``--start``/``--end``, ``--max-depth-m``,
+``--include-tilts``, ``--cache`` (Parquet of the 1 Hz means) and ``--json``.
 
 Python API
 ----------

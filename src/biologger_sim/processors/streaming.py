@@ -1,10 +1,12 @@
 # Copyright (c) 2025-2026 Long Horizon Observatory
 # Licensed under the Apache License, Version 2.0. See LICENSE file for details.
 
+import bisect
 import logging
 import math
 from collections import deque
-from typing import Any
+from collections.abc import Sequence
+from typing import Any, cast
 
 import numpy as np
 from scipy.signal import butter, lfilter, lfilter_zi
@@ -13,7 +15,36 @@ from biologger_sim.core.ins import INSSolution
 from biologger_sim.core.numeric_utils import safe_float
 from biologger_sim.core.processor_interface import BiologgerProcessor
 from biologger_sim.functions.depth_smoother import DepthSmoother
+from biologger_sim.functions.rotation import xb, yb
 from biologger_sim.io.zmq_publisher import ZMQPublisher
+from biologger_sim.processors.lab import yaw_matrix
+
+# A row-vector rotation as nine floats (row-major), so the per-record turn stays scalar math.
+Rotation = tuple[float, float, float, float, float, float, float, float, float]
+
+
+def mount_rotation(
+    yaw_deg: float, roll_deg: float | None, pitch_deg: float | None
+) -> Rotation | None:
+    """``yaw_matrix(yaw) @ Xb(roll) @ Yb(pitch)`` as nine floats, the angles that are given;
+    None when nothing turns."""
+    m = yaw_matrix(yaw_deg)
+    if roll_deg is not None and pitch_deg is not None:
+        m = m @ xb(math.radians(roll_deg)) @ yb(math.radians(pitch_deg))
+    elif yaw_deg % 360.0 == 0.0:
+        return None
+    return cast(Rotation, tuple(float(v) for v in m.ravel()))
+
+
+def turn(x: float, y: float, z: float, m: Rotation | None) -> tuple[float, float, float]:
+    """The row vector (x, y, z) times the rotation m (unchanged when m is None)."""
+    if m is None:
+        return x, y, z
+    return (
+        x * m[0] + y * m[3] + z * m[6],
+        x * m[1] + y * m[4] + z * m[7],
+        x * m[2] + y * m[5] + z * m[8],
+    )
 
 
 class StreamingProcessor(BiologgerProcessor):
@@ -45,6 +76,8 @@ class StreamingProcessor(BiologgerProcessor):
         highpass_cutoff: float = 0.1,
         start_location: tuple[float, float] | None = None,
         topobathykit_url: str | None = None,
+        mount_yaw_deg: float = 0.0,
+        mount_segments: Sequence[Any] | None = None,
         **kwargs: Any,
     ) -> None:
         self.filt_len = filt_len
@@ -77,6 +110,27 @@ class StreamingProcessor(BiologgerProcessor):
             if locked_attachment_pitch_deg is not None
             else None
         )
+
+        # Package moves (calibration.mount_segments): mount k holds from mount_starts[k - 1]
+        # (Unix s). The loader turned every record by mount_yaw_deg, so a later mount turns by
+        # its yaw less that one, then by its own locked attachment angles. A mount without
+        # them gets its yaw only.
+        moves = list(mount_segments or [])
+        self.mount_starts = [m.start_utc.timestamp() for m in moves]
+        self.mount_rotations: list[Rotation | None] = [
+            mount_rotation(0.0, locked_attachment_roll_deg, locked_attachment_pitch_deg)
+        ]
+        for m in moves:
+            roll, pitch = m.locked_attachment_roll_deg, m.locked_attachment_pitch_deg
+            if roll is None or pitch is None:
+                logging.getLogger(__name__).warning(
+                    f"Mount from {m.start_utc.isoformat()} has no locked attachment angles; "
+                    "Simulation Mode turns it by its yaw only"
+                )
+                roll = pitch = None
+            self.mount_rotations.append(
+                mount_rotation(float(m.mount_yaw_deg) - float(mount_yaw_deg), roll, pitch)
+            )
 
         # Lock mag offset if all values provided, else None
         self.locked_mag_offset: tuple[float, float, float, float] | None = None
@@ -150,27 +204,12 @@ class StreamingProcessor(BiologgerProcessor):
         depth_raw = get_field(record, '"Depth"', "Depth")
         ts = record.get("timestamp", 0.0)
 
-        # 2. Attachment Correction (X then Y)
-        if self.locked_attachment_roll_rad is not None:
-            assert self.locked_attachment_roll_rad is not None
-            assert self.locked_attachment_pitch_rad is not None
-            sr_a, cr_a = (
-                math.sin(self.locked_attachment_roll_rad),
-                math.cos(self.locked_attachment_roll_rad),
-            )
-            sp_a, cp_a = (
-                math.sin(self.locked_attachment_pitch_rad),
-                math.cos(self.locked_attachment_pitch_rad),
-            )
-            # Xb(roll): y' = y*c - z*s, z' = y*s + z*c
-            ay_r = ay_m * cr_a - az_m * sr_a
-            az_r = ay_m * sr_a + az_m * cr_a
-            # Yb(pitch): x' = x*c - z*s, z' = x*s + z*c
-            ax_att = ax_m * cp_a - az_r * sp_a
-            ay_att = ay_r
-            az_att = ax_m * sp_a + az_r * cp_a
-        else:
-            ax_att, ay_att, az_att = ax_m, ay_m, az_m
+        # 2. Attachment Correction: Xb(roll) then Yb(pitch), after the mount's yaw when the
+        # tag moved (the mount is the one whose start is at or before the record)
+        mount = self.mount_rotations[
+            bisect.bisect_right(self.mount_starts, safe_float(ts)) if self.mount_starts else 0
+        ]
+        ax_att, ay_att, az_att = turn(ax_m, ay_m, az_m, mount)
 
         # 3. Window Management (O(1))
         if len(self.accel_buffer) == self.filt_len:
@@ -278,21 +317,8 @@ class StreamingProcessor(BiologgerProcessor):
             my_n = (my_val - oy) / orad
             mz_n = (mz_val - oz) / orad
 
-            # Att correction (X then Y)
-            roll_att = self.locked_attachment_roll_rad
-            pitch_att = self.locked_attachment_pitch_rad
-            if roll_att is not None and pitch_att is not None:
-                sr_a, cr_a = math.sin(roll_att), math.cos(roll_att)
-                sp_a, cp_a = math.sin(pitch_att), math.cos(pitch_att)
-                # Xb(roll): y' = y*c - z*s, z' = y*s + z*c
-                my_r = my_n * cr_a - mz_n * sr_a
-                mz_r = my_n * sr_a + mz_n * cr_a
-                # Yb(pitch): x' = x*c - z*s, z' = x*s + z*c
-                mx_att_m = mx_n * cp_a - mz_r * sp_a
-                my_att_m = my_r
-                mz_att_m = mx_n * sp_a + mz_r * cp_a
-            else:
-                mx_att_m, my_att_m, mz_att_m = mx_n, my_n, mz_n
+            # Attachment correction, the mount's as for the accelerometer
+            mx_att_m, my_att_m, mz_att_m = turn(mx_n, my_n, mz_n, mount)
 
             # World Rotation (v @ Yb(-p) @ Xb(r))
             # Yb(-p): angle = -p. sin(-p) = -sp.
