@@ -177,6 +177,13 @@ class CalibrationConfig(BaseModel):
     # refer to the negated values.
     sensor_signs: SensorSigns = SensorSigns.R_SCRIPT
 
+    # Rotation of the tag about its own z axis on the animal, in degrees: 0 for a tag mounted
+    # with +x forward, 180 for one mounted reversed (+x toward the tail). The accelerometer and
+    # magnetometer x and y are rotated back on load, after sensor_signs. A reversed tag left
+    # at 0 reads pitch with the wrong sign and the heading 180 degrees off; WHOI.002_20260626's
+    # small Axy reads that way until its package moved on 2026-07-03.
+    mount_yaw_deg: float = 0.0
+
     # Fit and remove an accelerometer offset that grows linearly with depth (per axis, with a
     # common scale), so that the static acceleration measures 1 g at every depth. For tags
     # whose accelerometer shifts under pressure, such as WHOI.001's Axy (+0.06 g per 100 m on

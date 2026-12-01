@@ -120,6 +120,29 @@ def apply_sensor_signs(df: pd.DataFrame, signs: SensorSigns) -> pd.DataFrame:
     return out
 
 
+def apply_mount_yaw(df: pd.DataFrame, yaw_deg: float) -> pd.DataFrame:
+    """Returns the frame with the sensors rotated from the tag's mount into the animal's frame.
+
+    ``yaw_deg`` is the tag's rotation about its own z axis on the animal (180 for a tag
+    mounted with +x toward the tail). The accelerometer and magnetometer x and y channels
+    (``int aX`` and so on, quoted or not) are rotated by it; z is unchanged. At 0 the frame is
+    returned as is.
+    """
+    if yaw_deg % 360.0 == 0.0:
+        return df
+    c, s = np.cos(np.radians(yaw_deg)), np.sin(np.radians(yaw_deg))
+    out: pd.DataFrame = df.copy()
+    for xn, yn in (("int aX", "int aY"), ("int mX", "int mY")):
+        for q in ("", '"'):
+            xc, yc = f"{q}{xn}{q}", f"{q}{yn}{q}"
+            if xc in out.columns and yc in out.columns:
+                x = pd.to_numeric(out[xc], errors="coerce").to_numpy(float)
+                y = pd.to_numeric(out[yc], errors="coerce").to_numpy(float)
+                out[xc] = c * x - s * y
+                out[yc] = s * x + c * y
+    return out
+
+
 def fit_accel_depth_bias(df: pd.DataFrame, window: str = "2s") -> np.ndarray:
     """Fits an accelerometer offset that grows linearly with depth.
 

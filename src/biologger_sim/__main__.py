@@ -13,6 +13,7 @@ from typing import Any, cast
 import pandas as pd
 
 from biologger_sim.io.data_loader import (
+    apply_mount_yaw,
     apply_sensor_signs,
     correct_accel_depth_bias,
     load_and_filter_data,
@@ -174,6 +175,7 @@ def run_lab_mode(
             if entity_cfg.calibration.accel_depth_bias:
                 df = correct_accel_depth_bias(df)
             df = apply_sensor_signs(df, entity_cfg.calibration.sensor_signs)
+            df = apply_mount_yaw(df, entity_cfg.calibration.mount_yaw_deg)
             # Initialize stream and processor for this entity
             stream = SensorStream(sim_config, file_path=entity_cfg.input_file, data=df)
 
@@ -391,6 +393,7 @@ class SimulationEntity:
         if entity_cfg.calibration.accel_depth_bias:
             df_filtered = correct_accel_depth_bias(df_filtered)
         df_filtered = apply_sensor_signs(df_filtered, entity_cfg.calibration.sensor_signs)
+        df_filtered = apply_mount_yaw(df_filtered, entity_cfg.calibration.mount_yaw_deg)
         self.stream = SensorStream(sim_config, file_path=entity_cfg.input_file, data=df_filtered)
         if entity_cfg.strict_r_parity:
             logger = logging.getLogger(__name__)

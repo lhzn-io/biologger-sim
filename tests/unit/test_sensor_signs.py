@@ -13,6 +13,7 @@ from biologger_sim.core.types import CalibrationConfig, EntityConfig, SensorSign
 from biologger_sim.io.data_loader import (
     SENSOR_CHANNELS,
     STANDARD_GRAVITY,
+    apply_mount_yaw,
     apply_sensor_signs,
     correct_accel_depth_bias,
     fit_accel_depth_bias,
@@ -243,3 +244,42 @@ class TestMK10Attitude:
     def test_as_recorded_flips_pitch(self) -> None:
         res = _process(_mk10_frame(0.0, -25.0, 0.0))
         assert float(res["pitch_deg"][-1]) == pytest.approx(25.0, abs=0.5)
+
+
+def _reversed(df: pd.DataFrame) -> pd.DataFrame:
+    """The same readings from a tag turned 180 degrees about its z axis (+x toward the tail)."""
+    out: pd.DataFrame = df.copy()
+    for col in ("int aX", "int aY", "int mX", "int mY"):
+        out[col] = -out[col]
+    return out
+
+
+class TestMountYaw:
+    def test_default_is_zero(self) -> None:
+        assert CalibrationConfig().mount_yaw_deg == 0.0
+
+    def test_zero_leaves_the_frame(self) -> None:
+        df = pd.DataFrame({"int aX": [1.0], "int aY": [2.0]})
+        assert apply_mount_yaw(df, 0.0) is df
+
+    def test_rotates_x_and_y_only(self) -> None:
+        df = pd.DataFrame({"int aX": [1.0], "int aY": [0.0], "int aZ": [3.0], "Depth": [5.0]})
+        out = apply_mount_yaw(df, 90.0)
+        assert out["int aX"].iloc[0] == pytest.approx(0.0, abs=1e-12)
+        assert out["int aY"].iloc[0] == pytest.approx(1.0)
+        assert out["int aZ"].iloc[0] == 3.0 and out["Depth"].iloc[0] == 5.0
+        assert df["int aX"].iloc[0] == 1.0  # input untouched
+
+    def test_reversed_tag_flips_pitch_until_corrected(self) -> None:
+        raw = _reversed(apply_sensor_signs(_mk10_frame(30.0, -25.0, 0.0), SensorSigns.NEGATED))
+        assert float(_process(raw)["pitch_deg"][-1]) == pytest.approx(25.0, abs=0.5)
+
+    @pytest.mark.parametrize(("heading", "pitch", "roll", "tol"), ATTITUDES)
+    def test_180_recovers_a_reversed_tag(
+        self, heading: float, pitch: float, roll: float, tol: float
+    ) -> None:
+        raw = _reversed(apply_sensor_signs(_mk10_frame(heading, pitch, roll), SensorSigns.NEGATED))
+        res = _process(apply_mount_yaw(raw, 180.0))
+        assert _wrap(float(res["heading_deg"][-1]) - heading) == pytest.approx(0.0, abs=tol)
+        assert float(res["pitch_deg"][-1]) == pytest.approx(pitch, abs=0.5)
+        assert float(res["roll_deg"][-1]) == pytest.approx(roll, abs=0.5)
