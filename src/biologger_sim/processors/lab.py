@@ -26,6 +26,7 @@
 import logging
 import math
 from collections import deque
+from datetime import datetime, timezone
 from typing import Any, cast
 
 import numpy as np
@@ -54,6 +55,22 @@ def horizontal_fraction(pitch_rad: NDArray[np.float64]) -> NDArray[np.float64]:
     """cos(pitch): the fraction of the through-water speed that is horizontal. A record
     without a pitch (NaN) counts as level, so it moves as it would without the projection."""
     return np.nan_to_num(np.cos(np.asarray(pitch_rad, dtype=np.float64)), nan=1.0)
+
+
+def yaw_matrix(deg: float) -> NDArray[np.float64]:
+    """Row-vector rotation about z: ``v @ yaw_matrix(deg)`` turns x toward y by ``deg``, as
+    ``apply_mount_yaw`` does to the sensor channels on load."""
+    c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+    return np.array([[c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0]])
+
+
+def attachment_angles(accel: NDArray[np.float64]) -> tuple[float, float]:
+    """Attachment roll and pitch (rad) from the mean acceleration, as the R scripts compute
+    them: roll from the mean y and z, then pitch from the roll-corrected mean x and z."""
+    pos_mean = accel.mean(axis=0)
+    roll = float(np.arctan2(pos_mean[1], pos_mean[2]))
+    pos_mean2 = (accel @ xb(roll)).mean(axis=0)
+    return roll, float(np.arctan(pos_mean2[0] / pos_mean2[2]))
 
 
 def fill_between_logged(values: NDArray[np.float64]) -> NDArray[np.float64] | None:
@@ -173,6 +190,19 @@ class PostFactoProcessor(BiologgerProcessor):
         # Provenance for the track bundle, set by _add_current_drift and _place_track.
         self.current_correction_record: dict[str, Any] = {"configured": False, "applied": False}
         self.track_model_params: dict[str, float] = {}
+        # Package moves (calibration.mount_segments, passed as cal_cfg): mount k holds from
+        # mount_starts[k] (Unix s). The loader applied calibration.mount_yaw_deg to every
+        # record, so each later mount is turned by its yaw less that one.
+        cal_cfg = kwargs.get("cal_cfg")
+        moves = list(getattr(cal_cfg, "mount_segments", None) or [])
+        self.mount_starts = np.array([-np.inf, *(m.start_utc.timestamp() for m in moves)])
+        self.mount_yaw_deg = [
+            float(getattr(cal_cfg, "mount_yaw_deg", 0.0) or 0.0),
+            *(float(m.mount_yaw_deg) for m in moves),
+        ]
+        # Per mount: the rotation into the animal's frame, and what the run records about it.
+        self.mount_rotations: list[NDArray[np.float64]] = []
+        self.mount_record: list[dict[str, Any]] = []
         self.track_quality: dict[str, float | None] = {}
 
         # Locked calibration parameters (for streaming mode)
@@ -410,8 +440,12 @@ class PostFactoProcessor(BiologgerProcessor):
         # Get attachment angles
         att_roll, att_pitch = self._get_attachment_angles()
 
-        # Rotate accelerometer data
-        if att_roll is not None and att_pitch is not None:
+        # Rotate accelerometer data: per mount when the tag moved, else by the one attachment
+        mount_rows = self._mount_rows(len(accel_data))
+        if mount_rows is not None:
+            self._fit_mounts(accel_data, mount_rows)
+            accel_rotated = self._apply_mounts(accel_data, mount_rows)
+        elif att_roll is not None and att_pitch is not None:
             # Apply Xb(roll) then Yb(pitch) rotation (R-style: Data %*% Rotation)
             accel_rotated = accel_data @ xb(att_roll)
             accel_rotated = accel_rotated @ yb(att_pitch)
@@ -561,8 +595,10 @@ class PostFactoProcessor(BiologgerProcessor):
                 # mag_offset is [x, y, z, radius]
                 mag_adj = (mag_data - mag_offset[:3]) / mag_offset[3]
 
-                # Rotate by attachment angles
-                if att_roll is not None and att_pitch is not None:
+                # Rotate by attachment angles (per mount when the tag moved)
+                if mount_rows is not None:
+                    mag_rotated = self._apply_mounts(mag_adj, mount_rows)
+                elif att_roll is not None and att_pitch is not None:
                     mag_rotated = mag_adj @ xb(att_roll)
                     mag_rotated = mag_rotated @ yb(att_pitch)
                 else:
@@ -647,6 +683,65 @@ class PostFactoProcessor(BiologgerProcessor):
                         f"{len(self.batch_accel_data)} samples), so the track cannot be "
                         "placed in time."
                     )
+
+    def _mount_rows(self, n: int) -> list[NDArray[np.intp]] | None:
+        """The record indices of each mount, or None when the tag never moved.
+
+        A record without a timestamp counts as the first mount.
+        """
+        if len(self.mount_starts) < 2:
+            return None
+        ts = np.asarray(self.batch_timestamps or [], dtype=np.float64)
+        if len(ts) != n:
+            raise ValueError(
+                f"{self.tag_id or 'this deployment'}: mount_segments need a timestamp for every "
+                f"record ({len(ts)} timestamps for {n} records)"
+            )
+        k = np.searchsorted(self.mount_starts, np.nan_to_num(ts, nan=-np.inf), side="right") - 1
+        return [np.flatnonzero(k == i) for i in range(len(self.mount_starts))]
+
+    def _fit_mounts(self, accel: NDArray[np.float64], rows: list[NDArray[np.intp]]) -> None:
+        """Each mount's rotation into the animal's frame: its yaw relative to the first, then
+        the attachment roll and pitch computed from that mount's own records."""
+        self.mount_rotations, self.mount_record = [], []
+        base = self.mount_yaw_deg[0]
+        for k, r in enumerate(rows):
+            turn = yaw_matrix(self.mount_yaw_deg[k] - base)
+            entry: dict[str, Any] = {
+                "start_utc": None
+                if k == 0
+                else datetime.fromtimestamp(
+                    float(self.mount_starts[k]), tz=timezone.utc
+                ).isoformat(),
+                "mount_yaw_deg": self.mount_yaw_deg[k],
+                "records": len(r),
+            }
+            if len(r) == 0:
+                self.mount_rotations.append(turn)
+                entry.update(attachment_roll_deg=None, attachment_pitch_deg=None)
+            else:
+                roll, pitch = attachment_angles(accel[r] @ turn)
+                self.mount_rotations.append(turn @ xb(roll) @ yb(pitch))
+                entry.update(
+                    attachment_roll_deg=round(math.degrees(roll), 3),
+                    attachment_pitch_deg=round(math.degrees(pitch), 3),
+                )
+                self.logger.info(
+                    f"Mount {k}: yaw {self.mount_yaw_deg[k]:.1f}, attachment roll "
+                    f"{entry['attachment_roll_deg']:.3f}, "
+                    f"pitch {entry['attachment_pitch_deg']:.3f} deg ({len(r)} records)"
+                )
+            self.mount_record.append(entry)
+
+    def _apply_mounts(
+        self, data: NDArray[np.float64], rows: list[NDArray[np.intp]]
+    ) -> NDArray[np.float64]:
+        """Rows of ``data`` (accelerometer, or offset-corrected magnetometer) in the animal's
+        frame, each turned by its mount's rotation."""
+        out = np.array(data, dtype=np.float64, copy=True)
+        for r, m in zip(rows, self.mount_rotations, strict=True):
+            out[r] = out[r] @ m
+        return out
 
     def _require_heading(self) -> None:
         """Fails clearly when the track model needs a heading the data cannot give.
@@ -915,7 +1010,12 @@ class PostFactoProcessor(BiologgerProcessor):
         }
         if cfg.speed_model != SpeedModel.CONSTANT:
             dr_params["configured_speed_model"] = cfg.speed_model.value
-        pipeline = [provenance.step("dead_reckoning", SpeedModel.CONSTANT.value, dr_params)]
+        pipeline = []
+        if self.mount_record:
+            pipeline.append(
+                provenance.step("orientation", "per_mount", {"mounts": self.mount_record})
+            )
+        pipeline.append(provenance.step("dead_reckoning", SpeedModel.CONSTANT.value, dr_params))
 
         cc = self.current_correction_record
         if cc.get("configured"):

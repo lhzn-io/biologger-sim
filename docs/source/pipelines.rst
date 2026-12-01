@@ -331,6 +331,8 @@ are required. The ``locked_*`` values have no default.
            locked_mag_sphere_radius: null
            sensor_signs: r_script        # r_script | negated
            accel_depth_bias: false
+           mount_yaw_deg: 0.0            # tag turned about its z on the animal (180: reversed)
+           mount_segments: []            # package moves; see below (Lab Mode)
 
          depth_estimation:
            algorithm: causal_sample_hold # causal_sample_hold | acausal_interpolate | off
@@ -362,6 +364,25 @@ Key Configuration Decisions
 
 - ``batch_compute``: Computes the angles from the full dataset (Lab Mode).
 - ``fixed``: Uses pre-computed angles from ``locked_attachment_*_deg``.
+
+**calibration.mount_yaw_deg** and **calibration.mount_segments**:
+
+``mount_yaw_deg`` is the tag's rotation about its own z axis on the animal: 0 for +x forward,
+180 for a tag mounted reversed. The accelerometer and magnetometer x and y are rotated back on
+load. When the package moved during the deployment, each move is an entry of
+``mount_segments`` with the time it took effect and the new yaw; ``mount_yaw_deg`` holds before
+the first. Lab Mode then computes the attachment roll and pitch for each mount from that
+mount's own records, and the bundle's pipeline gains an ``orientation`` step (method
+``per_mount``) listing each mount's start, yaw, angles and record count. The magnetometer's
+hard-iron offset is fitted once for the whole record, since it moves with the tag.
+
+.. code-block:: yaml
+
+   calibration:
+     mount_yaw_deg: 180.0             # reversed until the move
+     mount_segments:
+       - start_utc: "2026-07-03T09:59:00Z"
+         mount_yaw_deg: 54.0
 
 **dead_reckoning.speed_model** (Simulation Mode only, because Lab Mode always uses
 ``constant_speed_m_s``):

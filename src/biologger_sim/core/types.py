@@ -1,12 +1,13 @@
 # Copyright (c) 2025-2026 Long Horizon Observatory
 # Licensed under the Apache License, Version 2.0. See LICENSE file for details.
 
+import itertools
 import warnings
 from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
 
 class ProcessingMode(str, Enum):
@@ -154,6 +155,14 @@ class DeadReckoningConfig(BaseModel):
     current_correction: CurrentCorrectionConfig = Field(default_factory=CurrentCorrectionConfig)
 
 
+class MountSegment(BaseModel):
+    """A tag package move: from ``start_utc`` on, the tag sits on the animal differently."""
+
+    start_utc: AwareDatetime
+    # The tag's rotation about its own z axis from this move on (as mount_yaw_deg).
+    mount_yaw_deg: float = 0.0
+
+
 class CalibrationConfig(BaseModel):
     """Configuration for sensor calibration."""
 
@@ -186,6 +195,19 @@ class CalibrationConfig(BaseModel):
     # at 0 reads pitch with the wrong sign and the heading 180 degrees off; WHOI.002_20260626's
     # small Axy reads that way until its package moved on 2026-07-03.
     mount_yaw_deg: float = 0.0
+
+    # Package moves (Lab Mode). Each entry starts a new mount at start_utc with its own
+    # mount_yaw_deg; mount_yaw_deg above holds before the first. The attachment roll and pitch
+    # are then computed for each mount from its own records, whatever attachment_angle_mode
+    # says. WHOI.002_20260626's small Axy moved on 2026-07-03 at 09:59 UTC.
+    mount_segments: list[MountSegment] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _mounts_in_order(self) -> "CalibrationConfig":
+        starts = [m.start_utc for m in self.mount_segments]
+        if any(b <= a for a, b in itertools.pairwise(starts)):
+            raise ValueError("calibration.mount_segments start_utc values must increase")
+        return self
 
     # Fit and remove an accelerometer offset that grows linearly with depth (per axis, with a
     # common scale), so that the static acceleration measures 1 g at every depth. For tags
