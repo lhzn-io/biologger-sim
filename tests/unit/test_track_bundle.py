@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Long Horizon Observatory
 # Licensed under the Apache License, Version 2.0. See LICENSE file for details.
 
-"""Tests for track bundles (track.json, track.f32, track.geojson) and run back-fill."""
+"""Tests for track bundles (track.json, samples/ chunks, track.geojson) and run back-fill."""
 
 import json
 import math
@@ -14,10 +14,13 @@ import pytest
 import yaml
 
 from biologger_sim.core.georef import GeoFix, GeoReference
+from biologger_sim.io import track_bundle
 from biologger_sim.io.track_bundle import (
     COLUMNS,
     SCHEMA,
+    SCHEMA_V1,
     Provenance,
+    day_chunks,
     decimate,
     douglas_peucker,
     read_bundle,
@@ -124,8 +127,12 @@ class TestWriteBundle:
         meta = self.write(tmp_path)
         count = meta["count"]
         assert count == 10
-        raw = (tmp_path / "track.f32").read_bytes()
-        assert len(raw) == len(COLUMNS) * count * 4 == meta["data"]["bytes"]
+        (chunk,) = meta["data"]["chunks"]
+        assert chunk["file"] == "samples/2022-08-13.f32" and chunk["start"] == 0
+        assert chunk["count"] == count and chunk["t0"] == pytest.approx(T0)
+        raw = (tmp_path / chunk["file"]).read_bytes()
+        assert len(raw) == len(COLUMNS) * count * 4 == meta["data"]["bytes"] == chunk["bytes"]
+        assert not (tmp_path / "track.f32").exists()
         names = [c["name"] for c in meta["columns"]]
         assert names == [
             "t",
@@ -144,9 +151,7 @@ class TestWriteBundle:
 
         # Column blocks: value i of column c sits at (c * count + i) * 4, little-endian.
         def value(col: str, i: int) -> float:
-            offset = next(c["offset_bytes"] for c in meta["columns"] if c["name"] == col)
-            assert offset == names.index(col) * count * 4
-            return float(struct.unpack_from("<f", raw, offset + 4 * i)[0])
+            return float(struct.unpack_from("<f", raw, (names.index(col) * count + i) * 4)[0])
 
         assert value("t", 0) == 0.0
         assert value("t", 3) == pytest.approx(3.0)
@@ -172,9 +177,68 @@ class TestWriteBundle:
     def test_read_bundle_round_trip(self, tmp_path: Path) -> None:
         self.write(tmp_path)
         meta, cols = read_bundle(tmp_path)
-        assert cols["t"].dtype == np.dtype("<f4")
+        assert cols["t"].dtype == np.dtype("float64") and cols["east_m"].dtype == np.dtype("<f4")
         assert len(cols["east_m"]) == meta["count"]
         np.testing.assert_allclose(cols["heading_deg"], 45.0)
+
+    def test_chunks_by_utc_day_with_their_own_t0(self, tmp_path: Path) -> None:
+        # 40 s at 1 Hz across midnight UTC: two chunks, t relative to each one's first sample.
+        midnight = 1660435200.0  # 2022-08-14T00:00:00Z
+        prov = Provenance(deployment_id="RED001_20220812", sim_id="sword", run_id="r2")
+        rows = output_rows(n=640, rate_hz=16.0, t_start=midnight - 20.0)
+        meta = write_bundle(tmp_path, rows, RED001, prov, rate_hz=1.0)
+        first, second = meta["data"]["chunks"]
+        assert (
+            first["file"] == "samples/2022-08-13.f32" and second["file"] == "samples/2022-08-14.f32"
+        )
+        assert (
+            first["count"] == 20 and second["start"] == 20 and second["count"] == meta["count"] - 20
+        )
+        assert second["t0"] == pytest.approx(midnight)
+        raw = (tmp_path / second["file"]).read_bytes()
+        assert struct.unpack_from("<f", raw, 0)[0] == 0.0  # t restarts at the chunk's own t0
+        _, cols = read_bundle(tmp_path)
+        np.testing.assert_allclose(np.diff(cols["t"]), 1.0)
+        assert cols["t"][20] == pytest.approx(20.0)
+
+    def test_splits_a_day_too_large_for_one_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(track_bundle, "MAX_CHUNK_BYTES", 4 * 12 * 4)  # 4 samples of 12 columns
+        meta = self.write(tmp_path)
+        files = [c["file"] for c in meta["data"]["chunks"]]
+        assert files == [f"samples/2022-08-13-{k}.f32" for k in (1, 2, 3)]
+        assert [c["count"] for c in meta["data"]["chunks"]] == [3, 4, 3]
+        _, cols = read_bundle(tmp_path)
+        np.testing.assert_allclose(cols["t"], np.arange(10.0), atol=1e-4)
+
+    def test_rejects_a_chunk_that_does_not_match(self, tmp_path: Path) -> None:
+        meta = self.write(tmp_path)
+        path = tmp_path / meta["data"]["chunks"][0]["file"]
+        data = bytearray(path.read_bytes())
+        data[0] ^= 1
+        path.write_bytes(bytes(data))
+        with pytest.raises(ValueError, match="does not match"):
+            read_bundle(tmp_path)
+
+    def test_reads_a_v1_bundle(self, tmp_path: Path) -> None:
+        meta = self.write(tmp_path)
+        names = [c["name"] for c in meta["columns"]]
+        count = meta["count"]
+        _, cols = read_bundle(tmp_path)
+        block = np.stack([cols[n] for n in names]).astype("<f4")
+        (tmp_path / "track.f32").write_bytes(block.tobytes(order="C"))
+        meta_v1 = {**meta, "schema": SCHEMA_V1, "data": {"file": "track.f32"}}
+        (tmp_path / "track.json").write_text(json.dumps(meta_v1))
+        _, back = read_bundle(tmp_path)
+        assert back["t"].dtype == np.dtype("<f4") and len(back["t"]) == count
+        np.testing.assert_allclose(back["depth_m"], cols["depth_m"])
+
+    def test_day_chunks(self) -> None:
+        day = 86400.0
+        t = day * 10 + np.array([0.0, 1.0, day - 1.0, day, day + 5.0])
+        assert day_chunks(t, 100) == [(0, 3), (3, 5)]
+        assert day_chunks(t, 2) == [(0, 2), (2, 3), (3, 5)]
 
     def test_geojson_simplified_and_georeferenced(self, tmp_path: Path) -> None:
         meta = self.write(tmp_path)
