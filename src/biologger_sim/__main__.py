@@ -439,6 +439,8 @@ class SimulationEntity:
                 tag_id=entity_cfg.tag_id,
                 start_location=start_location,
                 topobathykit_url=getattr(sim_config, "topobathykit_url", None),
+                mount_yaw_deg=entity_cfg.calibration.mount_yaw_deg,
+                mount_segments=entity_cfg.calibration.mount_segments,
             )
         self.iter = self.stream.stream()
         self.next_record: dict[str, Any] | None = None
@@ -839,6 +841,57 @@ def run_simulation_mode(
         logger.info("Simulation shut down.")
 
 
+def run_detect_mounts(args: argparse.Namespace) -> None:
+    """detect-mounts: prints the proposed calibration block and the evidence tables."""
+    import json
+
+    from .functions.mount_moves import (
+        DetectSettings,
+        apply_signs,
+        detect_mounts,
+        detection_dict,
+        evidence_table,
+        proposal_yaml,
+        read_seconds,
+    )
+
+    if args.cache is not None and args.cache.exists():
+        seconds = pd.read_parquet(args.cache)
+    else:
+        seconds = read_seconds(args.input)
+        if args.cache is not None:
+            seconds.to_parquet(args.cache)
+
+    def utc(text: str) -> pd.Timestamp:
+        t = pd.Timestamp(text)
+        out: pd.Timestamp = t.tz_localize("UTC") if t.tzinfo is None else t.tz_convert("UTC")
+        return out
+
+    if args.start:
+        seconds = seconds[seconds.index >= utc(args.start)]
+    if args.end:
+        seconds = seconds[seconds.index < utc(args.end)]
+    settings = DetectSettings(
+        penalty=args.penalty,
+        min_segment_h=args.min_segment_h,
+        min_angle_deg=args.min_angle_deg,
+        yaw_tol_deg=args.yaw_tol_deg,
+        bootstrap=args.bootstrap,
+        seed=args.seed,
+        posture_by_depth=not args.no_depth_posture,
+        max_depth_m=args.max_depth_m,
+    )
+    det = detect_mounts(apply_signs(seconds, args.sensor_signs), settings)
+    print(f"# detect-mounts {args.input.name} (sensor_signs {args.sensor_signs})")
+    print(proposal_yaml(det, include_tilts=args.include_tilts))
+    print()
+    print(evidence_table(det))
+    if args.json is not None:
+        payload = {"input": str(args.input), "sensor_signs": args.sensor_signs}
+        payload.update(detection_dict(det))
+        args.json.write_text(json.dumps(payload, indent=2) + "\n")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Biologger Simulation Runner")
     subparsers = parser.add_subparsers(dest="command", help="Command to execute")
@@ -937,6 +990,75 @@ def main() -> None:
     convert_parser.add_argument("input", type=Path, help="Input CSV file")
     convert_parser.add_argument("--output", type=Path, help="Output Feather file")
 
+    # Detect-mounts command
+    detect_parser = subparsers.add_parser(
+        "detect-mounts",
+        help="Find tag package moves and propose calibration.mount_segments",
+        description=(
+            "Reads a standard export (datetime_utc, depth_m, accelX_total_raw[_g] ...) at 1 Hz, "
+            "finds changes in the resting gravity direction, fits each segment's mount yaw "
+            "from the climb rate and checks each change. Prints the proposed calibration "
+            "block and the evidence."
+        ),
+    )
+    detect_parser.add_argument("--input", type=Path, required=True, help="Standard export CSV")
+    detect_parser.add_argument(
+        "--sensor-signs",
+        choices=["r_script", "negated"],
+        default="r_script",
+        help="calibration.sensor_signs of the deployment (default: r_script)",
+    )
+    detect_parser.add_argument("--start", default=None, help="Ignore records before (UTC)")
+    detect_parser.add_argument("--end", default=None, help="Ignore records from (UTC)")
+    detect_parser.add_argument(
+        "--penalty",
+        type=float,
+        default=4.0,
+        help="Per changepoint, times ln(blocks), in noise-variance units (default: 4)",
+    )
+    detect_parser.add_argument(
+        "--min-segment-h", type=float, default=2.0, help="Shortest segment, h (default: 2)"
+    )
+    detect_parser.add_argument(
+        "--min-angle-deg",
+        type=float,
+        default=5.0,
+        help="Smallest gravity step kept, deg (default: 5)",
+    )
+    detect_parser.add_argument(
+        "--yaw-tol-deg",
+        type=float,
+        default=20.0,
+        help="Yaw change that makes a turn rather than a tilt, deg (default: 20)",
+    )
+    detect_parser.add_argument(
+        "--bootstrap", type=int, default=500, help="Bootstrap replicates (default: 500)"
+    )
+    detect_parser.add_argument("--seed", type=int, default=0, help="Bootstrap seed")
+    detect_parser.add_argument(
+        "--max-depth-m",
+        type=float,
+        default=None,
+        help="Segment on records at most this deep only (yaw fit and checks use all)",
+    )
+    detect_parser.add_argument(
+        "--no-depth-posture",
+        action="store_true",
+        help="Leave out the shared posture offset per depth class",
+    )
+    detect_parser.add_argument(
+        "--include-tilts",
+        action="store_true",
+        help="Make tilts (yaw unchanged) mount_segments entries too (default: commented out)",
+    )
+    detect_parser.add_argument(
+        "--cache",
+        type=Path,
+        default=None,
+        help="Parquet file for the 1 Hz means: read if present, else written",
+    )
+    detect_parser.add_argument("--json", type=Path, default=None, help="Also write JSON here")
+
     # Backward compatibility: if --config is passed without a subcommand, assume 'run'
     import sys
 
@@ -992,6 +1114,14 @@ def main() -> None:
         except TrackUnavailableError as e:
             logger.error(f"No track exported: {e}")
             sys.exit(2)
+
+    elif args.command == "detect-mounts":
+        logging.basicConfig(level=logging.INFO, format="%(message)s")
+        try:
+            run_detect_mounts(args)
+        except ValueError as e:
+            logging.getLogger(__name__).error(f"detect-mounts: {e}")
+            sys.exit(1)
 
     elif args.command == "run":
         # Setup basic logging to stderr before full configuration
