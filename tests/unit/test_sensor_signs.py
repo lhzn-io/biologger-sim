@@ -153,6 +153,36 @@ class TestStandardExport:
         assert np.isnan(out["int aX"].iloc[0])
         assert out["int aX"].iloc[1] == pytest.approx(0.5 * STANDARD_GRAVITY)
 
+    def test_sparse_magnetometer_is_filled_in_time(self) -> None:
+        # 2026 exports: the magnetometer logged every 4th row (here); the rows between empty.
+        n = 9
+        nan = float("nan")
+        frame = pd.DataFrame(
+            {
+                "datetime_utc": pd.date_range(
+                    "2026-07-28T13:50:00Z", periods=n, freq="40ms"
+                ).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+                "depth_m": [1.0] * n,
+                "temperature_c": [20.0] * n,
+                "accelX_total_raw_g": [0.0] * n,
+                "accelY_total_raw_g": [0.0] * n,
+                "accelZ_total_raw_g": [1.0] * n,
+                "magX_raw": [nan, 10.0, nan, nan, nan, 18.0, nan, nan, nan],
+                "magY_raw": [nan, 0.0, nan, nan, nan, -4.0, nan, nan, nan],
+                "magZ_raw": [nan, 5.0, nan, nan, nan, 5.0, nan, nan, nan],
+            }
+        )
+        out = from_standard_export(frame)
+        assert out["int mX"].tolist() == pytest.approx(
+            [10.0, 10.0, 12.0, 14.0, 16.0, 18.0, 18.0, 18.0, 18.0]
+        )
+        assert out["int mY"].iloc[3] == pytest.approx(-2.0)
+        assert np.isfinite(out[["int mX", "int mY", "int mZ"]].to_numpy()).all()
+
+    def test_full_rate_magnetometer_is_kept(self) -> None:
+        out = from_standard_export(self._frame([0.0, 0.6, 0.8]))
+        assert out["int mX"].tolist() == [-247.5, -247.5]
+
     def test_leaves_mk10_exports(self) -> None:
         df = pd.DataFrame({"int aX": [1.0], "Date": [44784.15]})
         assert from_standard_export(df) is df

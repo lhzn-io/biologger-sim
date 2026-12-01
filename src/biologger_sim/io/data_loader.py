@@ -46,7 +46,8 @@ def from_standard_export(df: pd.DataFrame) -> pd.DataFrame:
     magnitude near 9.8 at rest) and the Axy tags report g (near 1). Columns named with ``_g``
     are in g; otherwise the unit is told apart by the median magnitude. g is scaled to m/s^2,
     the unit the pipeline's thresholds assume. ``light`` becomes ``Light Level``, the MK10
-    name. Frames that are not standard exports are returned as is.
+    name. A magnetometer logged slower than the accelerometer is filled between its samples
+    (fill_sparse_magnetometer). Frames that are not standard exports are returned as is.
     """
     in_g = "accelX_total_raw_g" in df.columns
     if not (in_g or "accelX_total_raw" in df.columns) or "int aX" in df.columns:
@@ -56,6 +57,7 @@ def from_standard_export(df: pd.DataFrame) -> pd.DataFrame:
     acc = ["int aX", "int aY", "int aZ"]
     a = out[acc].apply(pd.to_numeric, errors="coerce").to_numpy(float)
     log = logging.getLogger(__name__)
+    fill_sparse_magnetometer(out)
     if in_g:
         out[acc] = a * STANDARD_GRAVITY
         log.info("Standard export accelerometer in g (column names); scaled to m/s^2")
@@ -67,6 +69,39 @@ def from_standard_export(df: pd.DataFrame) -> pd.DataFrame:
             f"Standard export accelerometer in g (median |a| {magnitude:.2f}); scaled to m/s^2"
         )
     return out
+
+
+def fill_sparse_magnetometer(df: pd.DataFrame) -> None:
+    """Fills a magnetometer logged slower than the accelerometer, in place.
+
+    The 2026 standard exports log the magnetometer at 1 to 2 Hz beside a 25 or 50 Hz
+    accelerometer, with the rows between left empty. The offset fit and the heading need a
+    value on every accelerometer row, so when fewer than half of those rows have one, each
+    channel is interpolated linearly in time between its logged samples, and the first and
+    last logged values are held before and after them. A magnetometer logged on most rows, or
+    on none, is left as is.
+    """
+    if not all(c in df.columns for c in (*SENSOR_CHANNELS, "DateTimeP")):
+        return
+    acc = df[list(SENSOR_CHANNELS[:3])].apply(pd.to_numeric, errors="coerce").to_numpy(float)
+    mag = df[list(SENSOR_CHANNELS[3:])].apply(pd.to_numeric, errors="coerce").to_numpy(float)
+    rows = np.isfinite(acc).all(axis=1)
+    logged = np.isfinite(mag).all(axis=1)
+    if not logged.any() or not rows.any() or logged[rows].mean() >= 0.5:
+        return
+    t = (df["DateTimeP"] - df["DateTimeP"].iloc[0]).dt.total_seconds().to_numpy(float)
+    tl = t[logged]
+    if np.any(np.diff(tl) < 0):
+        return  # out of time order: not a standard export
+    for j, name in enumerate(SENSOR_CHANNELS[3:]):
+        df[name] = np.interp(t, tl, mag[logged, j])
+    held = (max(tl[0] - t[rows][0], 0.0), max(t[rows][-1] - tl[-1], 0.0))
+    step = float(np.median(np.diff(tl))) if len(tl) > 1 else float("nan")
+    logging.getLogger(__name__).info(
+        f"Magnetometer logged on {100 * logged[rows].mean():.1f}% of accelerometer rows "
+        f"(median interval {step:.2f} s); "
+        f"filled between samples, first and last held for {held[0]:.0f} s and {held[1]:.0f} s"
+    )
 
 
 def apply_sensor_signs(df: pd.DataFrame, signs: SensorSigns) -> pd.DataFrame:
