@@ -8,7 +8,8 @@ goes inside a step is open, so a new track algorithm needs no format change.
 
 A **step** is ``{"step", "method", "version", "status", "params"}``:
 
-- ``step`` is the stage of the pipeline (``dead_reckoning``, ``current_correction``,
+- ``step`` is the stage of the pipeline (``orientation`` when the tag moved,
+  ``dead_reckoning``, ``current_correction``,
   ``placement``; later ones, such as a bathymetry constraint or a smoother, are new names);
 - ``method`` is the algorithm used for it (``fix_pinned``, ``forcingkit``);
 - ``version`` is :data:`METHOD_VERSIONS` for that method. Bump it whenever a method's output
@@ -32,6 +33,8 @@ STATUSES = ("applied", "failed")
 
 # Per method; bump when its output changes for the same inputs.
 METHOD_VERSIONS: dict[str, int] = {
+    # orientation
+    "per_mount": 1,
     # dead_reckoning
     "odba_scaled": 1,
     "constant": 1,
