@@ -266,7 +266,11 @@ to within the shift of the last pass.
 What a bundle records
 ---------------------
 
-``track.f32`` holds one row per output sample (``--rate``, 1 Hz by default).
+A bundle holds one row per output sample (``--rate``, 1 Hz by default) in ``samples/``, one
+file per UTC day (``track-bundle-v2``; a day too large for 24 MiB is split into numbered parts),
+with ``t`` in seconds since each file's own start, listed with its size and SHA-256 under
+``data.chunks`` in ``track.json``. Bundles exported before December 2026 hold every sample in one
+``track.f32`` (``track-bundle-v1``); :func:`~biologger_sim.io.track_bundle.read_bundle` reads both.
 :func:`~biologger_sim.io.track_bundle.write_bundle` writes it. Every bundle has ``t``,
 ``north_m``, ``east_m``, ``depth_m``, ``heading_deg``, ``pitch_deg``, ``roll_deg``, ``vedba``,
 ``odba`` and the roll continuity columns. The following columns are added when the run produced

@@ -158,7 +158,7 @@ class TestBundleColumns:
         names = [c["name"] for c in meta["columns"]]
         assert "current_east_m_s" not in names and "current_missing" not in names
         assert names[-1] == "speed_m_s"
-        raw = (tmp_path / "track.f32").read_bytes()
+        raw = b"".join((tmp_path / ch["file"]).read_bytes() for ch in meta["data"]["chunks"])
         assert len(raw) == len(names) * meta["count"] * 4 == meta["data"]["bytes"]
 
 

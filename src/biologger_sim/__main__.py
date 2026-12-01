@@ -899,7 +899,7 @@ def main() -> None:
     # Export-track command
     export_parser = subparsers.add_parser(
         "export-track",
-        help="Write a georeferenced track bundle (track.json, track.f32, track.geojson)",
+        help="Write a georeferenced track bundle (track.json, samples/ chunks, track.geojson)",
     )
     export_source = export_parser.add_mutually_exclusive_group(required=True)
     export_source.add_argument(

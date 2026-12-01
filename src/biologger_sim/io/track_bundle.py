@@ -3,10 +3,10 @@
 
 """Track bundles: a compact, georeferenced export of one deployment's placed track.
 
-A bundle is a directory of three files, written by :func:`write_bundle`:
+A bundle is a directory written by :func:`write_bundle`:
 
 ``track.json``
-    Metadata (schema ``track-bundle-v1``): deployment and sim IDs, provenance (sim git commit,
+    Metadata (schema ``track-bundle-v2``): deployment and sim IDs, provenance (sim git commit,
     config hash), the track model applied, the deployment origin and fixes, ``t0``, the sample
     rate and count, the column list with units, and bounds in the local frame and in lat/lon.
     ``pipeline`` lists the steps that made the track and ``metrics`` the numbers it is judged
@@ -16,13 +16,16 @@ A bundle is a directory of three files, written by :func:`write_bundle`:
     for a dirty tree, ``code.patch`` written next to ``track.json``.
     ``roll_continuity`` records how the roll continuity columns were derived (null when the
     rows carry no rotated acceleration).
-``track.f32``
-    Little-endian Float32 samples stored as column blocks: ``count`` values of the first
-    column, then ``count`` values of the second, and so on, in the order of
-    :data:`COLUMNS`, then any :data:`OPTIONAL_COLUMNS` the run produced (``track.json``
-    lists the columns present and their offsets). ``t`` is seconds since ``t0`` (Float32
-    cannot hold Unix seconds to better than about 128 s; relative times hold 16 ms over two
-    days).
+``samples/<yyyy-mm-dd>.f32``
+    The samples in chunks, one file per UTC day (split into ``<yyyy-mm-dd>-<k>.f32`` parts
+    when a day would exceed :data:`MAX_CHUNK_BYTES`, so every file fits a static host's
+    per-file limit; Cloudflare's is 25 MiB). Each chunk is little-endian Float32 column
+    blocks: the chunk's ``count`` values of the first column, then of the second, and so on,
+    in the order of :data:`COLUMNS`, then any :data:`OPTIONAL_COLUMNS` the run produced.
+    ``track.json`` lists the columns and, under ``data.chunks``, each chunk's file, first
+    sample index, count, byte count, SHA-256 and ``t0``. ``t`` is seconds since the chunk's
+    own ``t0`` (Float32 seconds since one start lose 1 s resolution after 2**24 s, 194 days;
+    within a day they hold 5 ms).
 ``track.geojson``
     The track as a GeoJSON LineString in WGS84, simplified with Douglas-Peucker at
     :data:`SIMPLIFY_TOLERANCE_M` in the local north/east frame. Written only when the
@@ -30,10 +33,15 @@ A bundle is a directory of three files, written by :func:`write_bundle`:
 
 North and east are meters from the deployment origin (the start fix), as everywhere in the
 simulator; latitude and longitude come from :meth:`GeoReference.to_latlon`.
+
+:func:`read_bundle` also reads ``track-bundle-v1`` bundles, which kept all samples in one
+``track.f32`` with ``t`` relative to ``t0``.
 """
 
 from __future__ import annotations
 
+import hashlib
+import itertools
 import json
 import subprocess
 from dataclasses import dataclass, field
@@ -52,7 +60,11 @@ from biologger_sim.functions.roll import native_rate, roll_continuity
 
 from . import reproducibility
 
-SCHEMA = "track-bundle-v1"
+SCHEMA = "track-bundle-v2"
+SCHEMA_V1 = "track-bundle-v1"
+CHUNK_DAY_S = 86400.0
+# Largest sample file: under Cloudflare Workers static assets' 25 MiB (26,214,400 B) per file.
+MAX_CHUNK_BYTES = 24 * 1024 * 1024
 SIMPLIFY_TOLERANCE_M = 5.0
 
 # (name, unit, source column in a <sim_id>_output.csv). VeDBA's and ODBA's unit depends on the
@@ -346,6 +358,21 @@ def decimate_quality(flags: NDArray[np.float64], idx: NDArray[np.intp]) -> NDArr
     return out
 
 
+def day_chunks(t_abs: NDArray[np.float64], max_samples: int) -> list[tuple[int, int]]:
+    """Index ranges ``[start, stop)`` of the samples in each UTC day, in order, a day split
+    into equal-length parts of at most ``max_samples``."""
+    if not np.isfinite(t_abs).all():
+        raise ValueError("sample times must be finite to chunk a bundle")
+    day = np.floor(t_abs / CHUNK_DAY_S).astype(np.int64)
+    cuts = np.r_[0, np.flatnonzero(np.diff(day)) + 1, len(t_abs)]
+    out: list[tuple[int, int]] = []
+    for a, b in itertools.pairwise(cuts):
+        parts = -(-(int(b) - int(a)) // max_samples)
+        edges = np.linspace(int(a), int(b), parts + 1).round().astype(int)
+        out.extend((int(x), int(y)) for x, y in itertools.pairwise(edges))
+    return out
+
+
 def write_bundle(
     out_dir: Path,
     rows: pd.DataFrame,
@@ -354,7 +381,7 @@ def write_bundle(
     rate_hz: float = 1.0,
     tolerance_m: float = SIMPLIFY_TOLERANCE_M,
 ) -> dict[str, Any]:
-    """Writes ``track.json``, ``track.f32`` and (with a georeference) ``track.geojson``.
+    """Writes ``track.json``, the ``samples/`` chunks and (with a georeference) ``track.geojson``.
 
     ``rows`` holds pipeline output records (the columns of ``<sim_id>_output.csv``) at the
     native rate; they are decimated to ``rate_hz``. Returns the ``track.json`` content.
@@ -373,15 +400,47 @@ def write_bundle(
     count = len(idx)
     if count == 0:
         raise ValueError("no samples to export")
-    t0 = float(cols["t"][0])
-    cols["t"] = cols["t"] - t0
+    t_abs = cols["t"].astype(np.float64)
+    t0 = float(t_abs[0])
+    cols["t"] = t_abs - t0
 
     core_provenance.validate(provenance.pipeline or [], provenance.metrics or [])
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # Column blocks, little-endian Float32.
-    block = np.stack([cols[name] for name in names]).astype("<f4")
-    (out_dir / "track.f32").write_bytes(block.tobytes(order="C"))
+    # One file per UTC day (parts for a day too large for one file), each column blocks of
+    # little-endian Float32 with t relative to the chunk's first sample.
+    sample_dir = out_dir / "samples"
+    sample_dir.mkdir(exist_ok=True)
+    for stale in sample_dir.glob("*.f32"):
+        stale.unlink()
+    max_samples = max(1, MAX_CHUNK_BYTES // (4 * len(names)))
+    ranges = day_chunks(t_abs, max_samples)
+    per_day: dict[int, list[tuple[int, int]]] = {}
+    for r in ranges:
+        per_day.setdefault(_day_of(float(t_abs[r[0]])), []).append(r)
+    chunks: list[dict[str, Any]] = []
+    for a, b in ranges:
+        c0 = float(t_abs[a])
+        block = np.stack(
+            [t_abs[a:b] - c0 if name == "t" else cols[name][a:b] for name in names]
+        ).astype("<f4")
+        data = block.tobytes(order="C")
+        day = datetime.fromtimestamp(c0, timezone.utc).strftime("%Y-%m-%d")
+        parts = per_day[_day_of(c0)]
+        part = f"-{parts.index((a, b)) + 1}" if len(parts) > 1 else ""
+        rel = f"samples/{day}{part}.f32"
+        (out_dir / rel).write_bytes(data)
+        chunks.append(
+            {
+                "file": rel,
+                "start": a,
+                "count": b - a,
+                "t0": c0,
+                "t0_utc": _iso(c0),
+                "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+            }
+        )
 
     north, east = cols["north_m"], cols["east_m"]
     lat_bounds = lon_bounds = None
@@ -466,25 +525,25 @@ def write_bundle(
         "rate_hz": rate_hz,
         "count": count,
         "data": {
-            "file": "track.f32",
             "dtype": "float32",
             "byte_order": "little",
             "layout": "column_blocks",
-            "bytes": int(block.nbytes),
+            "chunking": "utc_day",
+            "bytes": sum(c["bytes"] for c in chunks),
+            "chunks": chunks,
         },
         "columns": [
             {
                 "name": name,
                 "unit": units[name],
-                "offset_bytes": i * count * 4,
-                **({"relative_to": "t0"} if name == "t" else {}),
+                **({"relative_to": "chunk_t0"} if name == "t" else {}),
                 **(
                     {"description": COLUMN_DESCRIPTIONS[name]}
                     if name in COLUMN_DESCRIPTIONS
                     else {}
                 ),
             }
-            for i, name in enumerate(names)
+            for name in names
         ],
         "roll_continuity": roll_meta,
         "bounds": {
@@ -504,12 +563,38 @@ def write_bundle(
     return meta
 
 
-def read_bundle(bundle_dir: Path) -> tuple[dict[str, Any], dict[str, NDArray[np.float32]]]:
-    """Reads a bundle back: (``track.json`` content, column name to Float32 array)."""
+def _day_of(t: float) -> int:
+    return int(np.floor(t / CHUNK_DAY_S))
+
+
+def read_bundle(bundle_dir: Path) -> tuple[dict[str, Any], dict[str, NDArray[np.floating]]]:
+    """Reads a bundle back: (``track.json`` content, column name to array).
+
+    ``t`` comes back as Float64 seconds since ``t0`` (Float32 for a v1 bundle, which stored
+    it so); the other columns are Float32. A v2 chunk whose size or SHA-256 differs from the
+    manifest raises ``ValueError``.
+    """
     meta = json.loads((bundle_dir / "track.json").read_text())
-    raw = np.frombuffer((bundle_dir / "track.f32").read_bytes(), dtype="<f4")
     count = int(meta["count"])
     names = [c["name"] for c in meta["columns"]]
-    if raw.size != count * len(names):
-        raise ValueError(f"track.f32 has {raw.size} values, expected {count * len(names)}")
-    return meta, {name: raw[i * count : (i + 1) * count] for i, name in enumerate(names)}
+    if meta.get("schema") == SCHEMA_V1:
+        raw = np.frombuffer((bundle_dir / "track.f32").read_bytes(), dtype="<f4")
+        if raw.size != count * len(names):
+            raise ValueError(f"track.f32 has {raw.size} values, expected {count * len(names)}")
+        return meta, {name: raw[i * count : (i + 1) * count] for i, name in enumerate(names)}
+    t0 = float(meta["t0"])
+    parts: dict[str, list[NDArray[np.floating]]] = {name: [] for name in names}
+    for chunk in meta["data"]["chunks"]:
+        data = (bundle_dir / chunk["file"]).read_bytes()
+        n = int(chunk["count"])
+        if len(data) != n * len(names) * 4 or hashlib.sha256(data).hexdigest() != chunk["sha256"]:
+            raise ValueError(f"{chunk['file']} does not match track.json")
+        raw = np.frombuffer(data, dtype="<f4")
+        for i, name in enumerate(names):
+            col = raw[i * n : (i + 1) * n]
+            offset = float(chunk["t0"]) - t0
+            parts[name].append(col.astype(np.float64) + offset if name == "t" else col)
+    cols = {name: np.concatenate(p) if p else np.zeros(0, dtype="<f4") for name, p in parts.items()}
+    if any(len(v) != count for v in cols.values()):
+        raise ValueError(f"the chunks hold {len(cols[names[0]])} samples, expected {count}")
+    return meta, cols
