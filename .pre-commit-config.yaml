@@ -16,11 +16,17 @@ repos:
         args: [--fix]
       - id: ruff-format
 
-  - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: v2.4.1
+  # mypy in the environment CI checks (Python 3.10 and the project's own dependencies,
+  # numpy 2.2 there). The isolated mirrors-mypy environment had no numpy, pandas or
+  # pydantic, so their types were Any and errors CI reports passed locally. Needs uv.
+  - repo: local
     hooks:
       - id: mypy
-        additional_dependencies: [pandas-stubs, types-PyYAML]
+        name: mypy (Python 3.10, as in CI)
+        entry: uv run --quiet --isolated --no-project --python 3.10 --with-editable .[dev] mypy src/ tests/
+        language: system
+        types: [python]
+        pass_filenames: false
 
   - repo: https://github.com/igorshubovych/markdownlint-cli
     rev: v0.39.0
