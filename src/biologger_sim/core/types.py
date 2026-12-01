@@ -140,6 +140,8 @@ class CurrentCorrectionConfig(BaseModel):
 class DeadReckoningConfig(BaseModel):
     """Configuration for dead reckoning and speed estimation."""
 
+    # Left unset, the mode decides (PipelineConfig): odba_scaled when streaming, constant in Lab
+    # Mode, whose post-facto dead reckoning implements only constant_speed_m_s.
     speed_model: SpeedModel = SpeedModel.ODBA_SCALED
     constant_speed_m_s: float = 1.0
     odba_speed_factor: float = 2.0
@@ -328,3 +330,28 @@ class PipelineConfig(BaseModel):
     mode: ProcessingMode = ProcessingMode.SIMULATION
     publish_zmq: bool = True
     simulation: SimulationConfig
+
+    @model_validator(mode="after")
+    def _speed_model_for_mode(self) -> "PipelineConfig":
+        """Gives Lab Mode entities the speed model their runs use.
+
+        Post-facto dead reckoning integrates at ``constant_speed_m_s`` only. An entity that
+        leaves ``speed_model`` unset gets ``constant`` here, so the config saved with a run says
+        what the run did; one that asks for another model gets a warning, and the run still uses
+        the constant speed.
+        """
+        if self.mode != ProcessingMode.LAB:
+            return self
+        for entity in self.simulation.entities:
+            dr = entity.dead_reckoning
+            if "speed_model" not in dr.model_fields_set:
+                dr.speed_model = SpeedModel.CONSTANT
+            elif dr.speed_model != SpeedModel.CONSTANT:
+                warnings.warn(
+                    f"[{entity.sim_id}] speed_model {dr.speed_model.value} applies to the "
+                    "streaming processor only; post-facto dead reckoning runs at "
+                    "constant_speed_m_s",
+                    UserWarning,
+                    stacklevel=2,
+                )
+        return self

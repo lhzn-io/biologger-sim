@@ -26,9 +26,10 @@ difference.
 
 Post-facto exports use a constant speed (``dead_reckoning.constant_speed_m_s``, default
 1.0 m/s), whatever ``speed_model`` says. Only the streaming processor implements the
-``odba_scaled`` speed model. When a config sets it, the bundle's ``dead_reckoning`` step records
-the configured model as ``configured_speed_model``. The bundle records the speed used for each
-sample as ``speed_m_s``. ``PostFactoProcessor.calibrate_from_batch_data`` in
+``odba_scaled`` speed model; a Lab Mode config that leaves ``speed_model`` unset gets
+``constant``. When a config sets ``odba_scaled``, the run warns and the bundle's
+``dead_reckoning`` step records the configured model as ``configured_speed_model``. The bundle
+records the speed used for each sample as ``speed_m_s``. ``PostFactoProcessor.calibrate_from_batch_data`` in
 :src:`processors/lab.py` performs the integration.
 
 **Heading is magnetic.** The heading comes from the tilt-compensated magnetometer

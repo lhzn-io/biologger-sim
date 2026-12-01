@@ -35,6 +35,11 @@ dev = [
     "pandas-stubs",
     "types-PyYAML"
 ]
+# The documentation build (Cloudflare Pages runs `pip install -e ".[docs]"`).
+docs = [
+    "sphinx",
+    "lhzn-sphinx-theme>=0.1.1,<0.2"
+]
 gpu = [
     "warp-lang"
 ]

@@ -223,9 +223,11 @@ The processor updates the track position in the horizontal plane from heading an
    pseudo_y += speed * dt * sin(heading)
 
 The speed model applies to this streaming processor only. It is either ``odba_scaled`` (the
-config default, ``speed = odba_g * odba_speed_factor`` with a factor of 2.0) or ``constant``
-(``constant_speed_m_s``, 1.0 m/s). Post-facto (Lab Mode) dead reckoning ignores ``speed_model``
-and always integrates at ``constant_speed_m_s``, as the R scripts do. See :doc:`tracks`.
+default when streaming, ``speed = odba_g * odba_speed_factor`` with a factor of 2.0; see
+``StreamingProcessor`` in :src:`processors/streaming.py`) or ``constant`` (``constant_speed_m_s``,
+1.0 m/s). Post-facto (Lab Mode) dead reckoning always integrates at ``constant_speed_m_s``, as the
+R scripts do: a Lab Mode config that leaves ``speed_model`` unset gets ``constant``, and one that
+sets ``odba_scaled`` gets a warning. See :doc:`tracks`.
 
 12. Terrain and Altitude Processing
 -----------------------------------
@@ -364,8 +366,9 @@ Key Configuration Decisions
 ``constant_speed_m_s``):
 
 - ``constant``: Fixed speed (default 1.0 m/s). Simple and reproducible.
-- ``odba_scaled``: Speed = ODBA (g) x ``odba_speed_factor``. The config default, used only by the
-  streaming processor. Responds more to activity, but is noisier.
+- ``odba_scaled``: Speed = ODBA (g) x ``odba_speed_factor``. The default in Simulation Mode and
+  used only by the streaming processor; Lab Mode defaults to ``constant``. Responds more to
+  activity, but is noisier.
 
 **dead_reckoning.current_correction** (post-facto mode):
 
