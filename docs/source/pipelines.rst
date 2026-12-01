@@ -222,12 +222,12 @@ The processor updates the track position in the horizontal plane from heading an
    pseudo_x += speed * dt * cos(heading)
    pseudo_y += speed * dt * sin(heading)
 
-The speed model applies to this streaming processor only. It is either ``odba_scaled`` (the
-default when streaming, ``speed = odba_g * odba_speed_factor`` with a factor of 2.0; see
-``StreamingProcessor`` in :src:`processors/streaming.py`) or ``constant`` (``constant_speed_m_s``,
-1.0 m/s). Post-facto (Lab Mode) dead reckoning always integrates at ``constant_speed_m_s``, as the
-R scripts do: a Lab Mode config that leaves ``speed_model`` unset gets ``constant``, and one that
-sets ``odba_scaled`` gets a warning. See :doc:`tracks`.
+The speed model is either ``odba_scaled`` (the default when streaming,
+``speed = odba_g * odba_speed_factor`` with a factor of 2.0; see ``StreamingProcessor`` in
+:src:`processors/streaming.py`) or ``constant`` (``constant_speed_m_s``, 1.0 m/s). Post-facto
+(Lab Mode) dead reckoning applies the same models (``odba_speed`` in :src:`processors/lab.py`):
+a Lab Mode config that leaves ``speed_model`` unset gets ``constant``, as the R scripts integrate.
+See :doc:`tracks`.
 
 12. Terrain and Altitude Processing
 -----------------------------------
@@ -336,8 +336,8 @@ are required. The ``locked_*`` values have no default.
            algorithm: causal_sample_hold # causal_sample_hold | acausal_interpolate | off
 
          dead_reckoning:
-           speed_model: odba_scaled      # odba_scaled | constant; Simulation Mode only
-           constant_speed_m_s: 1.0       # Speed when model=constant, and always in Lab Mode
+           speed_model: odba_scaled      # odba_scaled | constant (Lab Mode default: constant)
+           constant_speed_m_s: 1.0       # Speed when model=constant
            odba_speed_factor: 2.0        # Speed per g of ODBA when model=odba_scaled
            track_model: dead_reckoning   # Lab Mode placement; see Tracks and ocean currents
 
@@ -362,13 +362,12 @@ Key Configuration Decisions
 - ``batch_compute``: Computes the angles from the full dataset (Lab Mode).
 - ``fixed``: Uses pre-computed angles from ``locked_attachment_*_deg``.
 
-**dead_reckoning.speed_model** (Simulation Mode only, because Lab Mode always uses
-``constant_speed_m_s``):
+**dead_reckoning.speed_model**:
 
-- ``constant``: Fixed speed (default 1.0 m/s). Simple and reproducible.
-- ``odba_scaled``: Speed = ODBA (g) x ``odba_speed_factor``. The default in Simulation Mode and
-  used only by the streaming processor; Lab Mode defaults to ``constant``. Responds more to
-  activity, but is noisier.
+- ``constant``: Fixed speed (default 1.0 m/s). Simple and reproducible. The default in Lab Mode.
+- ``odba_scaled``: Speed = ODBA (g) x ``odba_speed_factor`` per record, never below 0, at most
+  ``max_sustained_speed_m_s`` when set; a record without ODBA does not move. The default in
+  Simulation Mode. Responds more to activity, but is noisier.
 
 **dead_reckoning.current_correction** (post-facto mode):
 
