@@ -49,22 +49,11 @@ from biologger_sim.functions.filters import gsep_batch_circular, gsep_streaming
 from biologger_sim.functions.rotation import xb, yb
 from biologger_sim.io.zmq_publisher import ZMQPublisher
 
-STANDARD_GRAVITY = 9.80665  # m/s^2 per g
 
-
-def odba_speed(
-    odba_m_s2: NDArray[np.float64], factor: float, cap_m_s: float | None = None
-) -> NDArray[np.float64]:
-    """Through-water speed from ODBA, as the streaming processor computes it: ODBA in g times
-    ``factor`` (m/s per g), never below 0, at most ``cap_m_s`` when given. A sample without
-    ODBA (NaN) moves at 0 m/s, as ``max(0, nan)`` gives in the streaming processor."""
-    speed: NDArray[np.float64] = np.maximum(
-        np.asarray(odba_m_s2, dtype=np.float64) / STANDARD_GRAVITY * factor, 0.0
-    )
-    speed = np.nan_to_num(speed, nan=0.0)
-    if cap_m_s is not None:
-        speed = np.minimum(speed, cap_m_s)
-    return speed
+def horizontal_fraction(pitch_rad: NDArray[np.float64]) -> NDArray[np.float64]:
+    """cos(pitch): the fraction of the through-water speed that is horizontal. A record
+    without a pitch (NaN) counts as level, so it moves as it would without the projection."""
+    return np.nan_to_num(np.cos(np.asarray(pitch_rad, dtype=np.float64)), nan=1.0)
 
 
 def fill_between_logged(values: NDArray[np.float64]) -> NDArray[np.float64] | None:
@@ -605,21 +594,22 @@ class PostFactoProcessor(BiologgerProcessor):
 
                 # Calculate Pseudo Track (Dead Reckoning)
                 # R: dat$pseudo_x <- cumsum(cos(dat$heading_radians) * (1 / freq) * 1)
-                # pseudo_x is north, pseudo_y east. Constant speed (default 1 m/s, as in R), or
-                # with speed_model odba_scaled, ODBA (g) x odba_speed_factor per record.
+                # pseudo_x is north, pseudo_y east. Constant speed (default 1 m/s, as in R);
+                # speed_model odba_scaled is not wired here yet.
                 # Uses REAL TIMESTAMPS when true integration is on, eliminating velocity jitter
-                n_rec = len(self.batch_results["heading_rad"])
-                if self.dr_cfg.speed_model == SpeedModel.ODBA_SCALED:
-                    speed = odba_speed(
-                        self.batch_results["ODBA"],
-                        self.dr_cfg.odba_speed_factor,
-                        self.dr_cfg.max_sustained_speed_m_s,
-                    )
-                else:
-                    speed = np.full(n_rec, self.dr_cfg.constant_speed_m_s)
+                speed = self.dr_cfg.constant_speed_m_s
                 dt = 1.0 / self.freq
                 # The through-water speed used for every record, for the bundle and viewers.
-                self.batch_results["speed_through_water"] = speed
+                self.batch_results["speed_through_water"] = np.full(
+                    len(self.batch_results["heading_rad"]), speed
+                )
+                # With pitch_projection only the horizontal part, speed x cos(pitch), moves
+                # the track; speed_through_water stays the speed along the body axis.
+                horizontal: float | NDArray[np.float64] = (
+                    speed * horizontal_fraction(self.batch_results["pitch_rad"])
+                    if self.dr_cfg.pitch_projection
+                    else speed
+                )
 
                 if self.batch_timestamps and len(self.batch_timestamps) == len(
                     self.batch_accel_data
@@ -641,10 +631,10 @@ class PostFactoProcessor(BiologgerProcessor):
                     dt_vector = dt_arr if self.true_integration else np.full(len(dt_arr), dt)
 
                     self.batch_results["pseudo_x"] = np.cumsum(
-                        np.cos(self.batch_results["heading_rad"]) * speed * dt_vector
+                        np.cos(self.batch_results["heading_rad"]) * horizontal * dt_vector
                     )
                     self.batch_results["pseudo_y"] = np.cumsum(
-                        np.sin(self.batch_results["heading_rad"]) * speed * dt_vector
+                        np.sin(self.batch_results["heading_rad"]) * horizontal * dt_vector
                     )
                     self._require_heading()
                     self._add_current_drift(ts_arr, dt_vector)
@@ -915,19 +905,17 @@ class PostFactoProcessor(BiologgerProcessor):
     def provenance_record(self) -> dict[str, Any]:
         """The pipeline steps and metrics (:mod:`biologger_sim.core.provenance`)."""
         cfg = self.dr_cfg
-        # The step's method is the speed model the integration used: odba_scaled (ODBA in g
-        # times odba_speed_factor per record) or constant (constant_speed_m_s).
+        # Post-facto dead reckoning always runs at constant_speed_m_s (odba_scaled is wired
+        # only in the streaming processor), so the step records constant whatever is configured.
         dr_params: dict[str, Any] = {
             "true_integration": bool(self.true_integration),
             "max_sustained_speed_m_s": cfg.max_sustained_speed_m_s,
+            "constant_speed_m_s": cfg.constant_speed_m_s,
+            "pitch_projection": bool(cfg.pitch_projection),
         }
-        if cfg.speed_model == SpeedModel.ODBA_SCALED:
-            dr_params["odba_speed_factor"] = cfg.odba_speed_factor
-            method = SpeedModel.ODBA_SCALED.value
-        else:
-            dr_params["constant_speed_m_s"] = cfg.constant_speed_m_s
-            method = SpeedModel.CONSTANT.value
-        pipeline = [provenance.step("dead_reckoning", method, dr_params)]
+        if cfg.speed_model != SpeedModel.CONSTANT:
+            dr_params["configured_speed_model"] = cfg.speed_model.value
+        pipeline = [provenance.step("dead_reckoning", SpeedModel.CONSTANT.value, dr_params)]
 
         cc = self.current_correction_record
         if cc.get("configured"):

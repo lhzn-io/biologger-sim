@@ -24,13 +24,18 @@ where :math:`n, e` are meters north and east of the start fix, :math:`\psi` is t
 ``1 / sampling_rate_hz``. With ``clock_source: sensor_timestamps`` it is the recorded timestamp
 difference.
 
-Post-facto exports move the animal at a constant speed (``dead_reckoning.constant_speed_m_s``,
-default 1.0 m/s; the default when ``speed_model`` is unset) or, with ``speed_model: odba_scaled``,
-at ODBA (g) times ``odba_speed_factor`` (default 2.0) per record, capped at
-``max_sustained_speed_m_s`` when set. Exports made before December 2026 used the constant speed
-whatever ``speed_model`` said (their ``dead_reckoning`` step records method ``constant`` and, if
-another model was configured, ``configured_speed_model``). The bundle records the speed used for
-each sample as ``speed_m_s``. ``PostFactoProcessor.calibrate_from_batch_data`` in
+With ``dead_reckoning.pitch_projection: true`` (Lab Mode; off by default), the integration uses
+the horizontal part of the speed, :math:`s\cos\theta_i` with :math:`\theta` the pitch, so a
+steep climb or dive covers less ground than level swimming at the same speed. The default, as in
+the R scripts, treats all of :math:`s` as horizontal. A record without a pitch counts as level.
+The bundle's ``speed_m_s`` stays the through-water speed :math:`s`.
+
+Post-facto exports use a constant speed (``dead_reckoning.constant_speed_m_s``, default
+1.0 m/s), whatever ``speed_model`` says. Only the streaming processor implements the
+``odba_scaled`` speed model; a Lab Mode config that leaves ``speed_model`` unset gets
+``constant``. When a config sets ``odba_scaled``, the run warns and the bundle's
+``dead_reckoning`` step records the configured model as ``configured_speed_model``. The bundle
+records the speed used for each sample as ``speed_m_s``. ``PostFactoProcessor.calibrate_from_batch_data`` in
 :src:`processors/lab.py` performs the integration.
 
 **Heading is magnetic.** The heading comes from the tilt-compensated magnetometer
@@ -150,6 +155,7 @@ Configuration (post-facto mode):
    dead_reckoning:
      track_model: fix_pinned          # dead_reckoning (default) | fix_pinned | fix_interpolation
      constant_speed_m_s: 1.0
+     pitch_projection: false          # true integrates speed x cos(pitch)
      current_correction:
        forcingkit_url: "http://localhost:9598"   # null (default) turns it off
        ocean_store: null                         # a local z-v3 store instead (pipelines page)
@@ -327,8 +333,8 @@ step:
 
 ``pipeline``
    The ordered steps, each ``{step, method, version, status, params}``: ``dead_reckoning``
-   (method ``constant`` with ``constant_speed_m_s``, or ``odba_scaled`` with
-   ``odba_speed_factor``; both with ``true_integration`` and ``max_sustained_speed_m_s``),
+   (method ``constant``, with ``constant_speed_m_s``, ``pitch_projection`` and
+   ``true_integration``),
    ``current_correction`` (``forcingkit``, with ``donor_used``, ``samples``, ``missing``,
    ``vertical`` (whether the parent gave a vertical current), ``w_source`` (``model`` or
    ``continuity``, when known), for a local store its ``donor_label``, ``donor_credit`` and

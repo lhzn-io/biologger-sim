@@ -24,10 +24,9 @@ from biologger_sim.io.track_bundle import (
     write_bundle,
 )
 from biologger_sim.processors.lab import (
-    STANDARD_GRAVITY,
     PostFactoProcessor,
     fill_between_logged,
-    odba_speed,
+    horizontal_fraction,
 )
 
 T0 = 1_700_000_000.0
@@ -205,30 +204,29 @@ class TestDeadReckoningStep:
         record = PostFactoProcessor(dr_cfg=cfg).provenance_record()
         return next(s for s in record["pipeline"] if s["step"] == "dead_reckoning")
 
-    def test_records_the_odba_scaled_speed(self) -> None:
-        s = self.step(
-            DeadReckoningConfig(speed_model=SpeedModel.ODBA_SCALED, odba_speed_factor=2.5)
-        )
-        assert s["method"] == "odba_scaled"
-        assert s["params"]["odba_speed_factor"] == 2.5
-        assert "constant_speed_m_s" not in s["params"]
+    def test_records_the_constant_speed_actually_used(self) -> None:
+        s = self.step(DeadReckoningConfig(speed_model=SpeedModel.ODBA_SCALED))
+        assert s["method"] == "constant"
+        assert s["params"]["constant_speed_m_s"] == 1.0
+        assert s["params"]["configured_speed_model"] == "odba_scaled"
+        assert "odba_speed_factor" not in s["params"]
 
     def test_constant_configured(self) -> None:
         s = self.step(DeadReckoningConfig(speed_model=SpeedModel.CONSTANT, constant_speed_m_s=0.8))
         assert s["method"] == "constant"
         assert s["params"]["constant_speed_m_s"] == 0.8
         assert "configured_speed_model" not in s["params"]
+        assert s["params"]["pitch_projection"] is False
+
+    def test_records_pitch_projection(self) -> None:
+        s = self.step(DeadReckoningConfig(pitch_projection=True))
+        assert s["params"]["pitch_projection"] is True
 
 
-class TestOdbaSpeed:
-    def test_odba_in_g_times_the_factor(self) -> None:
-        odba = np.array([0.0, 0.1, 0.25, 0.5]) * STANDARD_GRAVITY  # m/s^2
-        np.testing.assert_allclose(odba_speed(odba, 2.0), [0.0, 0.2, 0.5, 1.0])
+class TestHorizontalFraction:
+    def test_cos_of_pitch_up_or_down(self) -> None:
+        pitch = np.radians([0.0, 60.0, -60.0, 90.0])
+        np.testing.assert_allclose(horizontal_fraction(pitch), [1.0, 0.5, 0.5, 0.0], atol=1e-12)
 
-    def test_missing_odba_does_not_move_and_negatives_floor_at_zero(self) -> None:
-        odba = np.array([np.nan, -0.1 * STANDARD_GRAVITY, 0.3 * STANDARD_GRAVITY])
-        np.testing.assert_allclose(odba_speed(odba, 2.0), [0.0, 0.0, 0.6])
-
-    def test_capped_at_the_sustained_speed(self) -> None:
-        odba = np.array([0.5, 2.0]) * STANDARD_GRAVITY
-        np.testing.assert_allclose(odba_speed(odba, 2.0, cap_m_s=1.5), [1.0, 1.5])
+    def test_missing_pitch_counts_as_level(self) -> None:
+        np.testing.assert_allclose(horizontal_fraction(np.array([np.nan, 0.0])), [1.0, 1.0])
