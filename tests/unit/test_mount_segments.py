@@ -39,7 +39,8 @@ def _body(heading: float, pitch: float) -> pd.DataFrame:
     up = to_body @ np.array([0.0, 0.0, -1.0]) * 9.8
     field = to_body @ np.array([math.cos(DIP), 0.0, math.sin(DIP)])
     row = dict(zip(SENSOR_CHANNELS, [*up, *(-field)], strict=True))
-    return apply_sensor_signs(pd.DataFrame([row] * N), SensorSigns.NEGATED)
+    frame: pd.DataFrame = apply_sensor_signs(pd.DataFrame([row] * N), SensorSigns.NEGATED)
+    return frame
 
 
 def _mounted(body: pd.DataFrame, yaw: float, tilt_deg: float) -> pd.DataFrame:
@@ -52,7 +53,8 @@ def _mounted(body: pd.DataFrame, yaw: float, tilt_deg: float) -> pd.DataFrame:
     for a in ("a", "m"):
         cols = [f"int {a}{c}" for c in "XYZ"]
         out[cols] = out[cols].to_numpy() @ xb(math.radians(tilt_deg)).T
-    return apply_mount_yaw(out, -yaw)
+    mounted: pd.DataFrame = apply_mount_yaw(out, -yaw)
+    return mounted
 
 
 def _deployment() -> tuple[pd.DataFrame, list[tuple[float, float]]]:
@@ -127,8 +129,8 @@ class TestHelpers:
 
 
 class TestMovedTag:
-    CAL = CalibrationConfig(
-        mount_yaw_deg=180.0, mount_segments=[{"start_utc": MOVE, "mount_yaw_deg": 54.0}]
+    CAL = CalibrationConfig.model_validate(
+        {"mount_yaw_deg": 180.0, "mount_segments": [{"start_utc": MOVE, "mount_yaw_deg": 54.0}]}
     )
 
     def test_recovers_the_attitude_on_both_mounts(self) -> None:
