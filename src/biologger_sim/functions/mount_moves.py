@@ -379,7 +379,7 @@ def segment_blocks(
     min_len = max(2, round(s.min_segment_h * 60 / s.block_min))
     penalty = s.penalty * math.log(max(len(x), 2))
     n_cls = len(s.depth_edges_m) + 1
-    off = np.zeros((n_cls + 1, x.shape[1]))
+    off: Array = np.zeros((n_cls + 1, x.shape[1]))
     var = _robust_variance(x)
     cps: list[int] | None = None
     for _ in range(10):
