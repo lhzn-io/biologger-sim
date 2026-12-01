@@ -6,6 +6,8 @@
 import warnings
 from typing import Any
 
+import pytest
+
 from biologger_sim.core.types import PipelineConfig, SpeedModel
 
 
@@ -34,11 +36,10 @@ def test_simulation_mode_defaults_to_odba_scaled() -> None:
     assert _speed_model(_config("SIMULATION")) is SpeedModel.ODBA_SCALED
 
 
-def test_lab_mode_keeps_odba_scaled_quietly() -> None:
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
+def test_lab_mode_warns_when_odba_scaled_is_asked_for() -> None:
+    with pytest.warns(UserWarning, match="streaming processor only"):
         config = _config("LAB", speed_model="odba_scaled")
-    assert _speed_model(config) is SpeedModel.ODBA_SCALED
+    assert _speed_model(config) is SpeedModel.ODBA_SCALED  # kept as configured, recorded by the run
 
 
 def test_explicit_constant_is_quiet_in_both_modes() -> None:

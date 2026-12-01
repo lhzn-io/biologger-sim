@@ -335,8 +335,10 @@ class PipelineConfig(BaseModel):
     def _speed_model_for_mode(self) -> "PipelineConfig":
         """Gives Lab Mode entities the speed model their runs use.
 
-        An entity that leaves ``speed_model`` unset gets ``constant`` here (the R scripts' 1 m/s),
-        so the config saved with a run says what the run did. ``odba_scaled`` is used as set.
+        Post-facto dead reckoning integrates at ``constant_speed_m_s`` only. An entity that
+        leaves ``speed_model`` unset gets ``constant`` here, so the config saved with a run says
+        what the run did; one that asks for another model gets a warning, and the run still uses
+        the constant speed.
         """
         if self.mode != ProcessingMode.LAB:
             return self
@@ -344,4 +346,12 @@ class PipelineConfig(BaseModel):
             dr = entity.dead_reckoning
             if "speed_model" not in dr.model_fields_set:
                 dr.speed_model = SpeedModel.CONSTANT
+            elif dr.speed_model != SpeedModel.CONSTANT:
+                warnings.warn(
+                    f"[{entity.sim_id}] speed_model {dr.speed_model.value} applies to the "
+                    "streaming processor only; post-facto dead reckoning runs at "
+                    "constant_speed_m_s",
+                    UserWarning,
+                    stacklevel=2,
+                )
         return self
