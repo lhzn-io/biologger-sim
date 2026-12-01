@@ -27,6 +27,14 @@ STANDARD_COLUMNS = {
     "magX_raw": "int mX",
     "magY_raw": "int mY",
     "magZ_raw": "int mZ",
+    "light": "Light Level",
+}
+# Exports from 2026 on name the accelerometer's unit (``accelX_total_raw_g``), so it need not be
+# inferred from the magnitude.
+STANDARD_ACCEL_G = {
+    "accelX_total_raw_g": "int aX",
+    "accelY_total_raw_g": "int aY",
+    "accelZ_total_raw_g": "int aZ",
 }
 STANDARD_GRAVITY = 9.80665  # m/s^2 per g
 
@@ -35,20 +43,27 @@ def from_standard_export(df: pd.DataFrame) -> pd.DataFrame:
     """Returns a standard export with the MK10 column names and the accelerometer in m/s^2.
 
     The standard export keeps each tag's own sensor units: the MK10 reports m/s^2 (a
-    magnitude near 9.8 at rest) and the Axy tags report g (near 1). The unit is told apart by
-    the median magnitude, and g is scaled to m/s^2, the unit the pipeline's thresholds assume.
-    Frames that are not standard exports are returned as is.
+    magnitude near 9.8 at rest) and the Axy tags report g (near 1). Columns named with ``_g``
+    are in g; otherwise the unit is told apart by the median magnitude. g is scaled to m/s^2,
+    the unit the pipeline's thresholds assume. ``light`` becomes ``Light Level``, the MK10
+    name. Frames that are not standard exports are returned as is.
     """
-    if "accelX_total_raw" not in df.columns or "int aX" in df.columns:
+    in_g = "accelX_total_raw_g" in df.columns
+    if not (in_g or "accelX_total_raw" in df.columns) or "int aX" in df.columns:
         return df
-    out: pd.DataFrame = df.rename(columns=STANDARD_COLUMNS)
+    out: pd.DataFrame = df.rename(columns={**STANDARD_COLUMNS, **STANDARD_ACCEL_G})
     out["DateTimeP"] = pd.to_datetime(out.pop("datetime_utc"), utc=True, format="ISO8601")
     acc = ["int aX", "int aY", "int aZ"]
     a = out[acc].apply(pd.to_numeric, errors="coerce").to_numpy(float)
+    log = logging.getLogger(__name__)
+    if in_g:
+        out[acc] = a * STANDARD_GRAVITY
+        log.info("Standard export accelerometer in g (column names); scaled to m/s^2")
+        return out
     magnitude = float(np.nanmedian(np.sqrt((a**2).sum(axis=1))))
     if magnitude < 3.0:
         out[acc] = a * STANDARD_GRAVITY
-        logging.getLogger(__name__).info(
+        log.info(
             f"Standard export accelerometer in g (median |a| {magnitude:.2f}); scaled to m/s^2"
         )
     return out

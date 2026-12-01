@@ -131,6 +131,28 @@ class TestStandardExport:
         out = from_standard_export(self._frame([0.15, -3.45, -9.05]))
         assert out["int aZ"].iloc[0] == -9.05
 
+    def test_g_named_columns_scale_without_guessing(self) -> None:
+        # A large reading (a burst) would read as m/s^2 by magnitude; the _g names settle it.
+        frame = self._frame([0.0, 0.0, 0.0]).rename(
+            columns={f"accel{ax}_total_raw": f"accel{ax}_total_raw_g" for ax in "XYZ"}
+        )
+        frame["accelZ_total_raw_g"] = [4.0, 4.0]
+        frame["light"] = [340, 341]
+        out = from_standard_export(frame)
+        assert out["int aZ"].iloc[0] == pytest.approx(4.0 * STANDARD_GRAVITY)
+        assert out["Light Level"].tolist() == [340, 341]
+        assert not any(c.endswith("_g") for c in out.columns)
+
+    def test_g_named_columns_before_the_accelerometer_starts(self) -> None:
+        # WHOI.002_20260626: depth and light from release, the accelerometer 57 h later.
+        frame = self._frame([0.0, 0.0, 0.0]).rename(
+            columns={f"accel{ax}_total_raw": f"accel{ax}_total_raw_g" for ax in "XYZ"}
+        )
+        frame["accelX_total_raw_g"] = [float("nan"), 0.5]
+        out = from_standard_export(frame)
+        assert np.isnan(out["int aX"].iloc[0])
+        assert out["int aX"].iloc[1] == pytest.approx(0.5 * STANDARD_GRAVITY)
+
     def test_leaves_mk10_exports(self) -> None:
         df = pd.DataFrame({"int aX": [1.0], "Date": [44784.15]})
         assert from_standard_export(df) is df
