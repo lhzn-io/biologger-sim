@@ -24,6 +24,12 @@ where :math:`n, e` are meters north and east of the start fix, :math:`\psi` is t
 ``1 / sampling_rate_hz``. With ``clock_source: sensor_timestamps`` it is the recorded timestamp
 difference.
 
+With ``dead_reckoning.pitch_projection: true`` (Lab Mode; off by default), the integration uses
+the horizontal part of the speed, :math:`s\cos\theta_i` with :math:`\theta` the pitch, so a
+steep climb or dive covers less ground than level swimming at the same speed. The default, as in
+the R scripts, treats all of :math:`s` as horizontal. A record without a pitch counts as level.
+The bundle's ``speed_m_s`` stays the through-water speed :math:`s`.
+
 Post-facto exports use a constant speed (``dead_reckoning.constant_speed_m_s``, default
 1.0 m/s), whatever ``speed_model`` says. Only the streaming processor implements the
 ``odba_scaled`` speed model; a Lab Mode config that leaves ``speed_model`` unset gets
@@ -149,6 +155,7 @@ Configuration (post-facto mode):
    dead_reckoning:
      track_model: fix_pinned          # dead_reckoning (default) | fix_pinned | fix_interpolation
      constant_speed_m_s: 1.0
+     pitch_projection: false          # true integrates speed x cos(pitch)
      current_correction:
        forcingkit_url: "http://localhost:9598"   # null (default) turns it off
        ocean_store: null                         # a local z-v3 store instead (pipelines page)
@@ -326,7 +333,8 @@ step:
 
 ``pipeline``
    The ordered steps, each ``{step, method, version, status, params}``: ``dead_reckoning``
-   (method ``constant``, with ``constant_speed_m_s`` and ``true_integration``),
+   (method ``constant``, with ``constant_speed_m_s``, ``pitch_projection`` and
+   ``true_integration``),
    ``current_correction`` (``forcingkit``, with ``donor_used``, ``samples``, ``missing``,
    ``vertical`` (whether the parent gave a vertical current), ``w_source`` (``model`` or
    ``continuity``, when known), for a local store its ``donor_label``, ``donor_credit`` and

@@ -338,6 +338,7 @@ are required. The ``locked_*`` values have no default.
          dead_reckoning:
            speed_model: odba_scaled      # odba_scaled | constant; Simulation Mode only
            constant_speed_m_s: 1.0       # Speed when model=constant, and always in Lab Mode
+           pitch_projection: false       # Lab Mode: integrate speed x cos(pitch)
            odba_speed_factor: 2.0        # Speed per g of ODBA when model=odba_scaled
            track_model: dead_reckoning   # Lab Mode placement; see Tracks and ocean currents
 
@@ -369,6 +370,12 @@ Key Configuration Decisions
 - ``odba_scaled``: Speed = ODBA (g) x ``odba_speed_factor``. The default in Simulation Mode and
   used only by the streaming processor; Lab Mode defaults to ``constant``. Responds more to
   activity, but is noisier.
+
+**dead_reckoning.pitch_projection** (Lab Mode):
+
+- ``false`` (default): All of the speed is horizontal, as in the R scripts.
+- ``true``: Only speed x cos(pitch) moves the track, so steep climbs and dives cover less
+  ground. See :doc:`tracks`.
 
 **dead_reckoning.current_correction** (post-facto mode):
 

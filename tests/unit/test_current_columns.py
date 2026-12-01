@@ -23,7 +23,11 @@ from biologger_sim.io.track_bundle import (
     read_bundle,
     write_bundle,
 )
-from biologger_sim.processors.lab import PostFactoProcessor, fill_between_logged
+from biologger_sim.processors.lab import (
+    PostFactoProcessor,
+    fill_between_logged,
+    horizontal_fraction,
+)
 
 T0 = 1_700_000_000.0
 ORIGIN = GeoReference(start=GeoFix(T0, 10.0, -30.0))
@@ -212,3 +216,17 @@ class TestDeadReckoningStep:
         assert s["method"] == "constant"
         assert s["params"]["constant_speed_m_s"] == 0.8
         assert "configured_speed_model" not in s["params"]
+        assert s["params"]["pitch_projection"] is False
+
+    def test_records_pitch_projection(self) -> None:
+        s = self.step(DeadReckoningConfig(pitch_projection=True))
+        assert s["params"]["pitch_projection"] is True
+
+
+class TestHorizontalFraction:
+    def test_cos_of_pitch_up_or_down(self) -> None:
+        pitch = np.radians([0.0, 60.0, -60.0, 90.0])
+        np.testing.assert_allclose(horizontal_fraction(pitch), [1.0, 0.5, 0.5, 0.0], atol=1e-12)
+
+    def test_missing_pitch_counts_as_level(self) -> None:
+        np.testing.assert_allclose(horizontal_fraction(np.array([np.nan, 0.0])), [1.0, 1.0])

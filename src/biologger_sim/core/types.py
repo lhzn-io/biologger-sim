@@ -144,6 +144,9 @@ class DeadReckoningConfig(BaseModel):
     # Mode, whose post-facto dead reckoning implements only constant_speed_m_s.
     speed_model: SpeedModel = SpeedModel.ODBA_SCALED
     constant_speed_m_s: float = 1.0
+    # Lab Mode: integrate speed x cos(pitch), the horizontal part of the through-water speed.
+    # Off (the default) keeps the R scripts' integration, which treats all speed as horizontal.
+    pitch_projection: bool = False
     odba_speed_factor: float = 2.0
     track_model: TrackModel = TrackModel.DEAD_RECKONING
     # Bound for the space-time prism; None uses the species default (core/species.py).
