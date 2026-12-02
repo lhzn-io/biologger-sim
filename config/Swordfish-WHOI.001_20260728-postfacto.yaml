@@ -1,0 +1,39 @@
+mode: LAB
+simulation:
+  playback_speed: 1.0
+  loop: false
+  meta_file: ../datasets/biologger_meta.csv
+  entities:
+    - sim_id: sword_whoi001_2026
+      tag_id: WHOI.001_20260728
+      # Axy at 50 Hz, read from the lab's standard export: 37.4 M rows, 2026-07-28 13:50 to
+      # 2026-08-06 05:42 UTC. A full Lab Mode export peaks near 63 GB of memory.
+      sampling_rate_hz: 50
+      clock_source: fixed_frequency
+      input_file: ../datasets/WHOI.001_20260728-standard.csv
+      calibration:
+        attachment_angle_mode: batch_compute
+        magnetometer_mode: batch_compute
+        sensor_signs: r_script
+        accel_depth_bias: true
+        # Open: the package may have moved, but not as a turn. detect-mounts finds no change of
+        # the forward axis (every segment's yaw 353 to 359, 95% intervals within 353 to 2) and at
+        # most one clear tilt, about 10 degrees of roll at 07-29 23:11 UTC (95% to 07-30 03:46).
+        # Neither explains the pinned run's 163.5 degree rotation, which more likely comes from
+        # the heading. The whole-record yaw is 354 (95% 353 to 354); the published run keeps the
+        # default 0, a 6 degree heading offset, until that is tested.
+        mount_yaw_deg: 0.0
+        mount_segments: []
+      depth_estimation:
+        algorithm: acausal_interpolate
+      dead_reckoning:
+        # Published run (2026-12-01, biologger-sim b2bfb8b): 20261201-105618_pin as here. Its
+        # config asked for speed_model odba_scaled, which post-facto exports do not apply, so it
+        # ran at the constant 1 m/s, as its track page says.
+        track_model: fix_pinned
+        speed_model: constant
+        constant_speed_m_s: 1.0
+  zmq:
+    port: 5555
+    host: "0.0.0.0"
+    topic: "biologger/telemetry"

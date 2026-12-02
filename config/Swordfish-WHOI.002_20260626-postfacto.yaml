@@ -1,0 +1,49 @@
+mode: LAB
+simulation:
+  playback_speed: 1.0
+  loop: false
+  meta_file: ../datasets/biologger_meta.csv
+  entities:
+    - sim_id: sword_whoi002
+      tag_id: WHOI.002_20260626
+      # Small Axy, read from the lab's standard export. One Axy failed and the other was on a
+      # delayed start, so the accelerometer record begins 2026-06-29 00:00 UTC, 57 h after the
+      # release fix (the Lotek depth and temperature start at release).
+      sampling_rate_hz: 25
+      clock_source: fixed_frequency
+      input_file: ../datasets/WHOI.002_20260626-standard.csv
+      calibration:
+        attachment_angle_mode: batch_compute
+        magnetometer_mode: batch_compute
+        sensor_signs: r_script
+        accel_depth_bias: true
+        # The package moved on the fish once, at 2026-07-03 09:59 UTC: the resting gravity
+        # direction turns 127 degrees, leaving the tag nearly inverted. Binary segmentation of the
+        # 1 min gravity direction over the whole record finds only this split above 3% of the
+        # cost (it removes 51.9%). The tag's turn about its z axis on the fish, from the yaw whose
+        # leveled pitch best follows the climb rate: 183 before (180 in use), 54 after.
+        # detect-mounts (functions/mount_moves.py, added after these values were set) finds the
+        # same move independently: 09:58 UTC (95% 09:58 to 09:58), yaw 180 then 55 (95% 53 to
+        # 57); pitch-sign agreement with the climb rate 1.00 after the split, 0.24 if the old mount
+        # is kept after the move. Lab Mode fits the attachment roll and pitch for each mount
+        # (published run 20261201-155023_pin: pitch -9.7, roll 7.9 before; pitch 15.8, roll
+        # -133.4 after). detect-mounts also reports an 18 degree tilt at 06-30 08:24 with the yaw
+        # unchanged; it is left out, since sign agreement and speed do not change across it.
+        mount_yaw_deg: 180.0
+        mount_segments:
+          - start_utc: "2026-07-03T09:59:00Z"
+            mount_yaw_deg: 54.0
+      depth_estimation:
+        algorithm: acausal_interpolate
+      dead_reckoning:
+        # Published runs (2026-12-01, biologger-sim c8a2604): 20261201-155023_pin as here, and
+        # 20261201-154656_dr with track_model dead_reckoning. Speed is an assumed constant 1 m/s
+        # (the tag does not measure speed). SPOT positions from the deployment are expected;
+        # tying the track to them would place the record's start.
+        track_model: fix_pinned
+        speed_model: constant
+        constant_speed_m_s: 1.0
+  zmq:
+    port: 5555
+    host: "0.0.0.0"
+    topic: "biologger/telemetry"
