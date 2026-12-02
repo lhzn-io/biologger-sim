@@ -32,20 +32,25 @@ below.
 Seafloor
 --------
 
-The seafloor is a fused digital elevation model (DEM) from the ``topobathykit`` service
-(``topobathykitUrl``, default ``http://garnet.internal:9595``).
+The seafloor is a digital elevation model (DEM) crop from the biologger-portal hub
+(``hubUrl``, default ``http://garnet.internal:8797``). It is the same crop the portal's
+viewer shows: the hub cuts it from its canyon mosaic (``demDataset``, default
+``112bafb5_30m``: GEBCO 2025, GMRT multibeam, NOAA BlueTopo and NCEI BAG surveys fused at
+30 m with ``config/topobathykit/shelf_canyons.yaml``). The viewer asks once for the
+deployment area, at most ``demMaxDim`` cells a side (default and cap 1024, so 60 to 400 m
+per cell depending on the area's size).
 
-*  **Fused grid** (default): the viewer asks the service to fuse the deployment area once,
-   with the fusion policy named in the ``demPolicy`` setting (default
-   ``config/topobathykit/shelf_canyons.yaml``: GEBCO 2025, GMRT multibeam, NOAA BlueTopo and
-   NCEI BAG surveys, at 30 m). The result is cached under ``omniverse-logs/dem-cache`` by
-   policy, bounds and resolution, so later runs load it in seconds. Increase the policy's
-   ``version`` whenever you change the policy's content.
-*  **Tiles**: with ``demPolicy`` set to an empty string, the viewer streams the service's
-   tiles around the animal instead.
+*  The crop is cached under ``omniverse-logs/dem-cache`` by dataset, bounds and size, so
+   the hub is asked only on a cache miss: one request, 120 s timeout, no retry.
+*  A lock file there keeps a second launch from asking while the first one waits.
+*  If the hub is down or times out, the scene opens with a flat seafloor and the Kit log
+   says why.
+*  The viewer never calls the ``topobathykit`` service (``garnet:9595``) itself. A fusion of
+   the whole deployment area at 30 m builds arrays of 10 GB or more and blocks the shared
+   service for everyone.
 
-The HUD's **Stream DEM tiles** box (the ``demStreaming`` setting) turns the
-seafloor on and off for either source.
+The HUD's **Stream DEM tiles** box (the ``demStreaming`` setting) turns the seafloor on and
+off.
 
 The fused grid's color fades into the deep-water color over its outer 3 km. The lower half
 of the sky dome is also the deep-water color (``look/belowHorizonGain``), and this half
@@ -86,14 +91,44 @@ brightness shows the light itself and not a camera adapting to it.
 Water
 -----
 
-The sea surface is a thin refractive interface (index 1.333). Below the surface, distance
-fog in the deep-water color limits visibility (default 40 m), and the surface's reflection
-is turned off. The reflection is off because the renderer's fog does not dim light reflected
+The sea surface is one flat, open sheet at sea level, 2,000 km on a side, drawn from both
+sides as a 200 x 200 grid of 10 km quads. A single quad that size lost float precision and
+showed streaks and a seam. The surface is glossy and partly cut out (``look/seaOpacity``,
+default 0.35): that fraction of camera rays stops at the surface and reflects the sky, with
+the reflection growing toward grazing angles, which gives the horizon most of its look. The
+rest pass straight through, so an animal at or just below the surface is shaded as if seen
+directly. Two ripple normal maps give the surface its texture (``look/seaNormalStrength``):
+an 8 m tile of light-breeze ripples, and a second, different tile at 0.3756 times the
+scale, rotated 37 degrees. The two never line up nearby, so the tile does not read as a
+repeating pattern. The ripples drift downwind at 0.6 m/s (``look/seaRippleSpeed``; 0 stops
+them): the sheet itself slides, which changes only its transform. Moving the material's
+texture offsets instead, every frame, hung Kit within minutes. The drift follows wall-clock
+time, so the sea keeps moving while the timeline is paused or scrubbed, and it stops while
+the camera is below the surface. The surface casts no shadow and is hidden from secondary rays,
+so the sun lights the water column and the seafloor below it. There is no closed water
+volume: past the seafloor data, the view goes through the sheet to the sea-colored lower
+half of the sky dome. (The stage's older water box was 50 km wide, smaller than a
+deployment's seafloor crop, and its faces showed as bands across the view. The viewer hides
+it and the abyss bowl.)
+
+A refracting glass surface (``look/seaMaterial`` ``glass``, Kit's OmniGlass) is also
+available. Kit 109's real-time path tracer shades anything seen through glass flat and
+near black, at any opacity, so an animal at the surface turns into a dark silhouette from
+above. Below the surface,
+distance fog limits visibility (default 40 m), and the surface's reflection is turned off.
+
+The fog and background color follow the camera's true depth (scene depth over the vertical
+exaggeration), updated every 0.5 m. The color is sunlit near-surface water dimmed by the
+diffuse attenuation of clear oceanic water (Kd 0.35, 0.07 and 0.03 per meter for red,
+green and blue). Red fades first, then green, so the view turns from bright blue at 5 m to
+deep blue at 20 m. Below about 20 m it stays at twice the deep-water color
+(``look/deepFloorGain``), so a deep dive keeps a readable blue background. The real view
+below about 100 m is close to black. The reflection is off because the renderer's fog does
+not dim light reflected
 from the underside of the surface, so the reflected seafloor would otherwise show at full
 brightness. More than 150 m below the surface (scene depth), the surface is out of any real
-view. There the water volume is hidden and the background becomes the deep-water color.
-Otherwise the far edges of the volume, and the sun's disk seen through the volume, would
-show kilometers down.
+view. There the surface sheet is hidden and the background becomes the water color at the
+camera's depth. Otherwise the sun's disk seen through the sheet would show kilometers down.
 
 In-Situ Seafloor
 ----------------
@@ -175,6 +210,28 @@ at run time with ``POST /agent/settings`` followed by ``POST /agent/look``.
      - 40
      - Horizontal visibility below the surface, in meters. The renderer's distance fog
        changes little beyond a few hundred meters.
+   * - ``look/seaMaterial``
+     - ``pbr``
+     - Sea surface: ``pbr`` (glossy, partly cut out) or ``glass`` (refracting; darkens
+       anything seen through it).
+   * - ``look/seaOpacity``
+     - 0.35
+     - Fraction of camera rays the sea surface stops (reflects). Lower shows more of what
+       is below; 0 hides the surface.
+   * - ``look/seaNormalStrength``
+     - 1
+     - Strength of the surface ripples (0: a flat mirror).
+   * - ``look/seaRippleSpeed``
+     - 0.6
+     - Drift speed of the surface ripples, in m/s (0: still).
+   * - ``look/fillIntensity``
+     - 4000000
+     - Soft light that rides with the camera, up and to its right, so the side of the animal
+       facing the camera is lit at any depth. It falls off with the square of distance, so
+       the seafloor is barely affected. 0 turns it off.
+   * - ``look/deepFloorGain``
+     - 2
+     - Darkest underwater background and fog color, as a multiple of the deep-water color.
    * - ``look/belowHorizonGain``
      - 6
      - Brightness of the deep-water color in the sky's lower half, seen past the DEM.
@@ -185,12 +242,15 @@ at run time with ``POST /agent/settings`` followed by ``POST /agent/look``.
    * - ``look/seafloorInSitu``
      - false
      - Seafloor color for a camera down in the canyons (see In-Situ Seafloor).
-   * - ``demPolicy``
-     - ``config/topobathykit/shelf_canyons.yaml``
-     - Fusion policy for the seafloor; empty for streamed tiles.
-   * - ``topobathykitUrl``
-     - ``http://garnet.internal:9595``
-     - Elevation service.
+   * - ``hubUrl``
+     - ``http://garnet.internal:8797``
+     - biologger-portal hub that serves the seafloor crop.
+   * - ``demDataset``
+     - ``112bafb5_30m``
+     - Hub elevation dataset the crop is cut from.
+   * - ``demMaxDim``
+     - 1024
+     - Longest side of the crop in cells (capped at 1024).
 
 ``POST /agent/look`` changes only the live lighting. The DEM's baked hillshade keeps the sun
 position used when the DEM was built.

@@ -89,6 +89,18 @@ LOOK_SETTINGS = "/exts/whoimpg.biologger.subscriber/look"
 TRAIL_SMOOTHING_SETTING = f"{LOOK_SETTINGS}/trailSmoothingS"
 DEFAULT_TRAIL_SMOOTHING_S = 2.0
 
+# Tag attachment point of each animal model, in the model's own units (meters, Y up, nose
+# toward +Z). The animal's pose places this point, so the model sits around the tag as the
+# tag's depth and track place it. Without it the pose places the model's origin, which for
+# the swordfish is under its lowest fins: at 0 m depth the whole fish hung below the surface.
+# Swordfish: the dorsal midline at the middle of the first dorsal fin's base (z 0.0 to
+# 0.47 m), where the tags are anchored.
+ASSET_TAG_POINTS = {"Swordfish_Clear_Patched.glb": (0.0, 0.89, 0.25)}
+
+# Largest viewport the renderer draws before DLSS upscales it (2560 x 1440 is 3.7 Mpx); a larger
+# window is rendered at a reduced resolution scale and stretched
+MAX_VIEWPORT_PIXELS = 4.0e6
+
 # Live playback. Samples arrive in batches (about 8 a second for a 16 Hz stream), so drawing
 # the newest one makes the animal hold still for several frames and then jump. Live mode
 # instead draws every animal from its sample history at a playhead this far behind the
@@ -275,8 +287,23 @@ class CreateSetupExtension(omni.ext.IExt):
                 if set_lighting_action:
                     set_lighting_action.execute(0)  # 0 = Stage Lighting
 
-            # --- Disable Selection Highlight (Keep Box + Gimbal) ---
-            # We assume it starts ON, so we toggle it OFF once after the loop.
+            # GPU cost follows the rendered pixel count. DLSS Performance (0) renders a quarter
+            # of the viewport's pixels; the default 3 (Auto) picked a higher internal resolution
+            self._settings.set("/rtx/post/dlss/execMode", 0)
+            try:
+                vp = omni.kit.viewport.utility.get_active_viewport()
+                full = getattr(vp, "full_resolution", None) or vp.resolution
+                pixels = float(full[0]) * float(full[1])
+                vp.resolution_scale = min(1.0, (MAX_VIEWPORT_PIXELS / pixels) ** 0.5)
+                carb.log_info(
+                    f"[whoimpg.biologger] Viewport {full[0]}x{full[1]}, "
+                    f"resolution scale {vp.resolution_scale:.2f}"
+                )
+            except Exception as e:
+                carb.log_warn(f"[whoimpg.biologger] Failed to cap the viewport resolution: {e}")
+
+            # Selection outline off. Set explicitly: a bare toggle turned the outline on
+            # whenever the viewport had started with it off
             try:
                 import omni.kit.actions.core as action_core
 
@@ -285,12 +312,10 @@ class CreateSetupExtension(omni.ext.IExt):
                     "omni.kit.viewport.actions", "toggle_selection_hilight_visibility"
                 )
                 if toggle_highlight_action:
-                    toggle_highlight_action.execute()
-                    carb.log_info(
-                        "[whoimpg.biologger] Disabled Selection Highlight (Action Executed)"
-                    )
+                    toggle_highlight_action.execute(visible=False)
+                    carb.log_info("[whoimpg.biologger] Selection outline off")
             except Exception as e:
-                carb.log_warn(f"[whoimpg.biologger] Failed to toggle selection highlight: {e}")
+                carb.log_warn(f"[whoimpg.biologger] Failed to hide the selection outline: {e}")
 
         self._force_lighting_task = asyncio.ensure_future(_force_active_settings())
 
@@ -558,23 +583,29 @@ class CreateSetupExtension(omni.ext.IExt):
         initial_rot = asset_rotations.get(asset_filename, (-90, 180, 0))
         op_rotate.Set(initial_rot)
         op_scale.Set((100, 100, 100))  # Scale: 100 (1m -> 100cm)
+        # Last op, in model units: moves the model so its tag point is at the pose. Pose
+        # updates set the first translate op, so they leave this one alone
+        tag_point = ASSET_TAG_POINTS.get(asset_filename)
+        if tag_point is not None:
+            xformable.AddTranslateOp(opSuffix="tag").Set(Gf.Vec3d(*(-c for c in tag_point)))
 
         # Add the reference
         references = prim.GetReferences()
         references.ClearReferences()
         references.AddReference(full_asset_path)
 
-        # Select first animal by default
+        # First animal is the active one. It is not selected: a selection draws an outline and
+        # bounding box on the model, and nothing here reads the USD selection
         if eid == 0 or self._active_eid == -1:
-            omni.usd.get_context().get_selection().set_selected_prim_paths([prim_path], False)
             self._active_eid = eid
 
         carb.log_info(f"[whoimpg.biologger] Spawned {species} (sim_id={sim_id}) at {prim_path}")
 
-        # Make the animal unpickable in the viewport (Look but don't touch)
-        # Allows selection via Stage, but prevents accidental drags
-        omni.usd.get_context().set_pickable(prim_path, False)
-        carb.log_info(f"[whoimpg.biologger] Set {prim_path} to unpickable.")
+        # Nothing in the scene is pickable from the viewport, so a click on the fish, sea or
+        # horizon selects nothing (the Stage window can still select)
+        context = omni.usd.get_context()
+        context.set_pickable("/World", False)
+        context.get_selection().clear_selected_prim_paths()
 
         # Player Camera Setup
         # Create dedicated /World/PlayerCam if missing, but do NOT switch to it
@@ -700,6 +731,7 @@ class CreateSetupExtension(omni.ext.IExt):
             on_change=on_surface_crossing,
             on_deep=on_deep_water,
         )
+        self._ripple_drift = scene_look.RippleDrift()
 
         # Omni Timeline Integration
         self._timeline = omni.timeline.get_timeline_interface()
@@ -889,7 +921,9 @@ class CreateSetupExtension(omni.ext.IExt):
         self._dem_stream_checkbox = check(
             self._settings.get("/exts/whoimpg.biologger.subscriber/demStreaming") is not False
         )
-        self._uncertainty_checkbox = check(True)
+        # Off by default: near the surface the band fills a follow view (HUD box or
+        # POST /agent/layers turns it on)
+        self._uncertainty_checkbox = check(False)
         self._debug_vec_checkbox = check(False)
         self._safe_mode_checkbox = hud.Control(
             ui.SimpleBoolModel(self._safe_mode), enabled=not self._safe_mode
@@ -955,15 +989,12 @@ class CreateSetupExtension(omni.ext.IExt):
 
     def _on_camera_target(self, eid: Any) -> None:
         """vantagekit's target changed (cycling keys or _cycle_active_animal): make it the
-        active animal and select its prim."""
+        active animal. Its prim is not selected (no outline or bounding box on the model)."""
         if eid is None or eid not in self._entities_state:
             return
         self._active_eid = eid
         state = self._entities_state[eid]
         carb.log_info(f"[whoimpg] Active animal EID {eid}: {state.get('sp', 'Unknown')}")
-        path = state.get("path")
-        if path and path != "PENDING":
-            omni.usd.get_context().get_selection().set_selected_prim_paths([path], False)
 
     # Camera (vantagekit) -----------------------------------------------------------------
 
@@ -979,6 +1010,28 @@ class CreateSetupExtension(omni.ext.IExt):
             for eid, s in sorted(self._entities_state.items())
             if s.get("path") and s.get("path") != "PENDING"
         ]
+
+    @staticmethod
+    def _animal_origin(prim: Usd.Prim) -> Gf.Vec3d:
+        """World position of an animal's pose (its tag point): the first translate op through
+        the parent's transform. The prim's own origin is off the pose by the model offset
+        (ASSET_TAG_POINTS)."""
+        xf = UsdGeom.Xformable(prim)
+        local = next(
+            (
+                op.Get()
+                for op in xf.GetOrderedXformOps()
+                if op.GetOpType() == UsdGeom.XformOp.TypeTranslate
+            ),
+            None,
+        )
+        if local is None:
+            return xf.ComputeLocalToWorldTransform(Usd.TimeCode.Default()).ExtractTranslation()
+        parent = prim.GetParent()
+        if parent and parent.IsValid() and not parent.IsPseudoRoot():
+            pw = UsdGeom.Xformable(parent).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
+            return pw.Transform(Gf.Vec3d(local))
+        return Gf.Vec3d(local)
 
     def _animal_pose(self, eid: Any) -> Any:
         """World position (exaggerated, as drawn) and the telemetry orientation of an animal.
@@ -997,7 +1050,7 @@ class CreateSetupExtension(omni.ext.IExt):
         if not prim or not prim.IsValid():
             return None
         xf = UsdGeom.Xformable(prim)
-        t = xf.ComputeLocalToWorldTransform(Usd.TimeCode.Default()).ExtractTranslation()
+        t = self._animal_origin(prim)
         q = Gf.Quatd(1.0)
         for op in xf.GetOrderedXformOps():
             if op.GetOpType() == UsdGeom.XformOp.TypeOrient and "telemetry" in op.GetOpName():
@@ -2453,64 +2506,38 @@ class CreateSetupExtension(omni.ext.IExt):
         # Iterate over all entity trail buffers and update/render them
         for eid, trail_state in self._entities_trail_buffers.items():
             self._clip_baked_segments(stage, trail_state, cutoff)
-            buffer = trail_state["buffer"]
-            if cutoff is not None and buffer:
-                buffer = buffer[: bisect_right(buffer, cutoff, key=lambda p: p[0])]
-            active = stage.GetPrimAtPath(f"{self._trail_prim_path}/Trail_{eid}_active")
+            # Array copies of the active buffer, extended by the new samples only: converting
+            # the whole buffer each frame grew to about 100 ms per frame near a bake
+            ts, pos, odba = self._trail_arrays(trail_state)
+            if cutoff is not None:
+                n = int(np.searchsorted(ts, cutoff, side="right"))
+                ts, pos, odba = ts[:n], pos[:n], odba[:n]
+            active_trail_path = f"{self._trail_prim_path}/Trail_{eid}_active"
+            active = stage.GetPrimAtPath(active_trail_path)
             if active.IsValid():
-                if len(buffer) < 2:
+                if len(ts) < 2:
                     UsdGeom.Imageable(active).MakeInvisible()
                 else:
                     UsdGeom.Imageable(active).MakeVisible()
-            if not buffer or len(buffer) < 2:
-                # if eid == 0:
-                # if eid == 0:
-                #     carb.log_warn(
-                #         f"[whoimpg.biologger] Trail buffer for eid {eid} is "
-                #         f"empty or too small: {len(buffer) if buffer else 0}"
-                #     )
+            if len(ts) < 2:
                 continue
 
-            # Debug log for eid=0
-            # if eid == 0 and self._packet_count % 60 == 0:
-            # if eid == 0 and self._packet_count % 60 == 0:
-            #    carb.log_info(
-            #        f"[whoimpg.biologger] Rendering trail for eid {eid}, "
-            #        f"buffer size: {len(buffer)}"
-            #    )
-
-            # Path for the ACTIVE segment (the one currently being populated)
-            active_trail_path = f"{self._trail_prim_path}/Trail_{eid}_active"
-
-            # Decimate for visualization performance, averaging ODBA over each block so the
-            # colour shows the block's mean effort rather than one aliased sample
-            max_visual_points = 5000
-            step = max(1, len(buffer) // max_visual_points)
-            visual_buffer = [
-                (
-                    *buffer[i][:3],
-                    sum(p[3] for p in buffer[i : i + step]) / len(buffer[i : i + step]),
-                )
-                for i in range(0, len(buffer), step)
-            ]
+            last_ts, last_odba = float(ts[-1]), float(odba[-1])
+            ts, pos, odba = view_scale.decimate_trail(ts, pos, odba, max_points=5000)
 
             # Live, the samples stop at the playhead's last whole sample; end the trail at the
             # animal as drawn (interpolated at the playhead), so the tip glides with it
             # instead of stepping once per sample
             ph = self._live_playhead
-            if cutoff is None and not self._safe_mode and ph is not None and ph > buffer[-1][0]:
+            if cutoff is None and not self._safe_mode and ph is not None and ph > last_ts:
                 tip = self._history_pose(eid, ph)
                 if tip is not None:
                     d, x, y = tip["phys"]["d"], tip["phys"]["px"], tip["phys"]["py"]
-                    visual_buffer.append(
-                        (ph, Gf.Vec3f(y * 100.0, -d * 100.0, -x * 100.0), None, buffer[-1][3])
-                    )
+                    ts = np.r_[ts, ph]
+                    pos = np.vstack([pos, (y * 100.0, -d * 100.0, -x * 100.0)])
+                    odba = np.r_[odba, last_odba]
 
-            # Base Hue for this entity
-            base_hue = trail_state.get("hue", 0.0)
-
-            # Render the active curve
-            self._render_curve(stage, active_trail_path, visual_buffer, base_hue)
+            self._render_curve_arrays(stage, active_trail_path, ts, pos, odba)
 
         t1 = time.perf_counter()
         self._last_trail_update_ms = (t1 - t0) * 1000.0
@@ -2551,6 +2578,13 @@ class CreateSetupExtension(omni.ext.IExt):
                     self._render_curve(stage, path, part, trail_state["hue"])
             shown[path] = (visible, cut if visible else was_cut)
 
+    def _trail_arrays(self, trail_state: dict) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Times, positions and ODBA of the active trail buffer, as cached NumPy views."""
+        arrays = trail_state.get("arrays")
+        if arrays is None:
+            arrays = trail_state["arrays"] = view_scale.TrailArrays()
+        return arrays.update(trail_state["buffer"])
+
     def _render_curve(
         self, stage: Usd.Stage, path: str, visual_buffer: list, base_hue: float
     ) -> None:
@@ -2563,6 +2597,15 @@ class CreateSetupExtension(omni.ext.IExt):
             dtype=np.float64,
             count=len(visual_buffer),
         )
+        self._render_curve_arrays(stage, path, ts, pos, odba)
+
+    def _render_curve_arrays(
+        self, stage: Usd.Stage, path: str, ts: np.ndarray, pos: np.ndarray, odba: np.ndarray
+    ) -> None:
+        """Writes one trail curve from sample times (n,), positions (n, 3) and ODBA (n,).
+
+        The inputs may be views of a cache and are not modified.
+        """
         smoothing = self._settings.get(TRAIL_SMOOTHING_SETTING)
         ts, pos, odba = view_scale.smooth_trail(
             ts,
@@ -2571,7 +2614,7 @@ class CreateSetupExtension(omni.ext.IExt):
             DEFAULT_TRAIL_SMOOTHING_S if smoothing is None else float(smoothing),
             self._trail_width_cm,
         )
-        pos[:, 1] *= self._vexag
+        pos = pos * np.array([1.0, self._vexag, 1.0])
         rgb = view_scale.odba_colors(odba)
 
         prim = stage.GetPrimAtPath(path)
@@ -2777,8 +2820,8 @@ class CreateSetupExtension(omni.ext.IExt):
 
         carb.log_info(f"[whoimpg.biologger] Baking trail segment for EID {eid} to {path}")
 
-        # Render the final static segment
-        self._render_curve(stage, path, trail_state["buffer"], trail_state["hue"])
+        # Render the final static segment from the active trail's cached arrays
+        self._render_curve_arrays(stage, path, *self._trail_arrays(trail_state))
 
         # Keep the raw samples so a trail width change can re-render the segment
         trail_state.setdefault("baked", {})[path] = trail_state["buffer"]
@@ -3320,44 +3363,36 @@ class CreateSetupExtension(omni.ext.IExt):
         self._underwater_fog.visibility_m = look_float(
             "underwaterVisibilityM", scene_look.DEFAULT_VISIBILITY_M
         )
+        self._underwater_fog.floor_gain = look_float("deepFloorGain", scene_look.DEEP_FLOOR_GAIN)
+        self._ripple_drift.speed_m_s = look_float(
+            "seaRippleSpeed", scene_look.DEFAULT_SEA_RIPPLE_SPEED
+        )
         self._underwater_fog.reset()  # re-apply fog and surface reflection for the camera
 
     def _make_dem_source(
         self, origin: tuple[float, float]
     ) -> dem_tiles.DemTileStreamer | dem_tiles.DemGridSource:
-        """A fused-grid source when a topobathykit policy file is configured, else XYZ tiles.
+        """The portal hub's terrain crop for the deployment area.
 
-        ``demPolicy`` is a policy YAML path, absolute or relative to the repo hosting this
-        extension (default ``config/topobathykit/shelf_canyons.yaml``); set it to "" for tiles.
+        Kit never calls topobathykit (garnet:9595): the shared single-worker service stalled
+        for 35 minutes on 2026-12-01 when four launches each asked /fuse for a 30 m grid of the
+        whole canyon. The hub serves crops of its own mosaic, the same ones the portal's
+        viewer shows. Settings: ``hubUrl``, ``demDataset``, ``demMaxDim`` (capped at 1024).
         """
-        url = (
-            self._settings.get_as_string("/exts/whoimpg.biologger.subscriber/topobathykitUrl")
-            or "http://garnet.internal:9595"
-        )
+        prefix = "/exts/whoimpg.biologger.subscriber"
         log = lambda msg: carb.log_info(f"[whoimpg.biologger] {msg}")  # noqa: E731
         get_stage = lambda: omni.usd.get_context().get_stage()  # noqa: E731
-        policy_setting = self._settings.get("/exts/whoimpg.biologger.subscriber/demPolicy")
-        if policy_setting is None:
-            policy_setting = "config/topobathykit/shelf_canyons.yaml"
-        policy: Path | None = None
-        if policy_setting:
-            policy = Path(policy_setting)
-            if not policy.is_absolute():
-                policy = REPO_ROOT / policy
-        if policy is not None and policy.is_file():
-            log(f"DEM source: fused grid with policy {policy}")
-            return dem_tiles.DemGridSource(
-                get_stage=get_stage,
-                origin=origin,
-                service_url=url,
-                policy_yaml=policy.read_text(encoding="utf-8"),
-                cache_dir=str(REPO_ROOT / "omniverse-logs" / "dem-cache"),
-                log=log,
-            )
-        log("DEM source: server-policy XYZ tiles (no demPolicy file)")
-        return dem_tiles.DemTileStreamer(
-            get_stage=get_stage, origin=origin, service_url=url, log=log
+        source = dem_tiles.DemGridSource(
+            get_stage=get_stage,
+            origin=origin,
+            cache_dir=str(REPO_ROOT / "omniverse-logs" / "dem-cache"),
+            log=log,
+            hub_url=self._settings.get_as_string(f"{prefix}/hubUrl") or dem_tiles.HUB_URL,
+            dataset=self._settings.get_as_string(f"{prefix}/demDataset") or dem_tiles.HUB_DATASET,
+            max_dim=self._settings.get_as_int(f"{prefix}/demMaxDim") or dem_tiles.HUB_MAX_DIM,
         )
+        log(f"DEM source: hub crops of {source.dataset} from {source.hub_url}")
+        return source
 
     def _dem_focus_points(self, stage: Usd.Stage) -> list[tuple[float, float]]:
         """(north, east) metres of the active camera and the active animal."""
@@ -3379,11 +3414,7 @@ class CreateSetupExtension(omni.ext.IExt):
         if path:
             prim = stage.GetPrimAtPath(path)
             if prim and prim.IsValid():
-                pos = (
-                    UsdGeom.Xformable(prim)
-                    .ComputeLocalToWorldTransform(Usd.TimeCode.Default())
-                    .ExtractTranslation()
-                )
+                pos = self._animal_origin(prim)
                 points.append((-pos[2] / dem_tiles.SCENE_SCALE, pos[0] / dem_tiles.SCENE_SCALE))
         return points
 
@@ -3480,7 +3511,8 @@ class CreateSetupExtension(omni.ext.IExt):
                         .ComputeLocalToWorldTransform(Usd.TimeCode.Default())
                         .ExtractTranslation()
                     )
-                    self._underwater_fog.update(eye[1])
+                    self._underwater_fog.update(eye[1], self._vexag)
+                    self._ripple_drift.update(stage, time.monotonic(), eye[1])
                 scene_look.hold_fixed_exposure(self._settings)
             except Exception as e:
                 carb.log_warn(f"[whoimpg.biologger] Underwater fog update failed: {e}")

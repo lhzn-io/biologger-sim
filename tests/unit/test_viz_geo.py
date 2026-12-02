@@ -10,6 +10,7 @@ import importlib.util
 import math
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import numpy as np
 import pytest
@@ -193,6 +194,49 @@ class TestFusedGrid:
         assert xs[0] == pytest.approx(-7780000.0 + 15.0)
         assert ys[0] == pytest.approx(4850000.0 - 15.0)
         assert np.all(np.diff(ys) < 0)
+
+    def test_hub_crop_grid(self) -> None:
+        elev = (np.arange(6, dtype=np.float32).reshape(3, 2) - 100.0).astype("<f4")
+        meta = {"width": 2, "height": 3, "bounds": [-70.0, 39.0, -69.0, 40.0]}
+        out, xs, ys = dem.hub_crop_grid(meta, elev.tobytes())
+        np.testing.assert_array_equal(out, elev)
+        x_w, y_n = dem.latlon_to_mercator(40.0, -70.0)
+        x_e, y_s = dem.latlon_to_mercator(39.0, -69.0)
+        assert xs[0] == pytest.approx(x_w + (x_e - x_w) / 4)  # half a column in from the edge
+        assert ys[0] == pytest.approx(y_n + (y_s - y_n) / 6)  # row 0 is the north row
+        assert np.all(np.diff(ys) < 0) and np.all(np.diff(xs) > 0)
+        with pytest.raises(ValueError, match="bytes"):
+            dem.hub_crop_grid(meta, elev.tobytes()[:-4])
+
+    def test_lock_blocks_second_fetch_until_stale(self, tmp_path: Any) -> None:
+        import os
+
+        lock = str(tmp_path / "crop.lock")
+        assert dem.acquire_lock(lock, stale_s=60.0)
+        assert not dem.acquire_lock(lock, stale_s=60.0)  # a second launch waits its turn
+        old = os.path.getmtime(lock) - 120.0
+        os.utime(lock, (old, old))
+        assert dem.acquire_lock(lock, stale_s=60.0)  # left by a crashed launch: taken over
+
+    def test_hub_source_caps_max_dim_and_keys_cache(self, tmp_path: Any) -> None:
+        src = dem.DemGridSource(
+            get_stage=lambda: None,
+            origin=(40.0, -70.0),
+            cache_dir=str(tmp_path),
+            log=lambda m: None,
+            max_dim=4096,
+        )
+        assert src.max_dim == dem.HUB_MAX_DIM
+        bbox = [-70.5, 39.5, -69.5, 40.5]
+        assert src.crop_query(bbox) == "bbox=-70.5000,39.5000,-69.5000,40.5000&max_dim=1024"
+        other = dem.DemGridSource(
+            get_stage=lambda: None,
+            origin=(40.0, -70.0),
+            cache_dir=str(tmp_path),
+            log=lambda m: None,
+            dataset="other_30m",
+        )
+        assert src.cache_path(bbox) != other.cache_path(bbox)
 
     def test_rejects_compressed(self) -> None:
         data = bytearray(_write_test_geotiff(np.zeros((2, 2)), 0.0, 0.0, 1.0))
@@ -382,8 +426,80 @@ class TestSceneLook:
         assert deeps == [False, False]
         fog.update(-(look.DEEP_WATER_M + 1.0) * 100.0)
         assert deeps == [False, False, True]
-        assert s.calls[-1] == ("/rtx/background/source/type", 1)
+        assert ("/rtx/background/source/type", 1) in s.calls
         assert crossings == [False, True, True]  # still under, no new crossing
+
+    def test_sea_sheet_faces_up_at_sea_level(self) -> None:
+        p = look.sea_sheet_points(500.0)
+        assert p.shape == (4, 3)
+        assert np.all(p[:, 1] == 0.0)
+        assert np.allclose(np.abs(p[:, [0, 2]]), 500.0 * look.SCENE_SCALE)
+        normal = np.cross(p[1] - p[0], p[2] - p[0])
+        assert normal[1] > 0 and np.allclose(normal[[0, 2]], 0.0)
+        # The default sheet reaches past the camera's 100 km far clip
+        assert look.SEA_HALF_WIDTH_M > 100_000.0
+
+    def test_sea_sheet_grid_faces_up_with_meter_texture_coordinates(self) -> None:
+        points, faces, st = look.sea_sheet_grid(1000.0, 4)
+        assert points.shape == (25, 3) and faces.shape == (16, 4) and st.shape == (25, 2)
+        assert np.all(points[:, 1] == 0.0)
+        assert np.allclose(st, points[:, [0, 2]] / look.SCENE_SCALE)
+        for f in faces:
+            p = points[f]
+            normal = np.cross(p[1] - p[0], p[2] - p[0])
+            assert normal[1] > 0
+
+    def test_sea_sheet_drifts_downwind_and_restarts(self) -> None:
+        assert look.ripple_drift_offset(0.0, 0.6) == (0.0, 0.0)
+        x, z = look.ripple_drift_offset(10.0, 0.6)
+        assert np.isclose(math.hypot(x, z), 6.0 * look.SCENE_SCALE)  # 6 m in scene cm
+        assert np.isclose(math.degrees(math.atan2(z, x)), look.RIPPLE_DRIFT_DIR_DEG)
+        # Restarts instead of straying from the scene
+        t_reset = look.RIPPLE_DRIFT_RESET_M / 0.6
+        assert math.hypot(*look.ripple_drift_offset(t_reset + 10.0, 0.6)) < 7.0 * 100
+        assert look.ripple_drift_offset(10.0, 0.0) == (0.0, 0.0)
+
+    def test_ripple_normal_map_tiles_and_points_up(self) -> None:
+        rgb = look.ripple_normal_map(size=64, waves=12)
+        assert rgb.shape == (64, 64, 3) and rgb.dtype == np.uint8
+        n = rgb.astype(float) / 255.0 * 2.0 - 1.0
+        assert np.all(n[..., 2] > 0.8)  # gentle slopes, always facing up
+        # Whole-number wave counts: the first column follows on from the last
+        step = np.abs(n[:, 0] - n[:, -1]).max()
+        typical = np.abs(np.diff(n, axis=1)).max()
+        assert step <= typical + 2.0 / 255.0
+
+    def test_underwater_color_follows_depth(self) -> None:
+        class Settings:
+            def __init__(self) -> None:
+                self.calls: list[tuple[str, object]] = []
+
+            def set(self, key: str, value: object) -> None:
+                self.calls.append((key, value))
+
+        def fog_colors(s: Settings) -> list[object]:
+            return [v for k, v in s.calls if k == "/rtx/fog/fogColor"]
+
+        # Brightest just below the surface; red goes first, then green, blue last
+        shallow = np.array(look.water_color_at_depth(0.0))
+        assert np.allclose(shallow, look.SURFACE_WATER_RGB)
+        at_20 = np.array(look.water_color_at_depth(20.0, floor_gain=0.0))
+        assert np.all(at_20 < shallow)
+        assert at_20[2] / shallow[2] > at_20[1] / shallow[1] > at_20[0] / shallow[0]
+        # A deep dive bottoms out at the floored deep-water colour, not black
+        floor = np.array(look.WATER_RGB) * look.DEEP_FLOOR_GAIN
+        assert np.allclose(look.water_color_at_depth(2000.0), floor)
+
+        s = Settings()
+        fog = look.UnderwaterFog(s)
+        fog.update(-510.0)  # 5.1 m: the 5.0 m step
+        fog.update(-540.0)  # same step: nothing re-set
+        assert fog_colors(s) == [list(look.water_color_at_depth(5.0))]
+        fog.update(-1000.0, vexag=2.0)  # 10 m of scene at 2x is 5 m of water
+        assert len(fog_colors(s)) == 1
+        fog.update(-2000.0)
+        assert fog_colors(s)[-1] == list(look.water_color_at_depth(20.0))
+        assert s.calls[-1] == ("/rtx/background/source/color", fog_colors(s)[-1])
 
 
 class TestViewScale:
@@ -556,3 +672,41 @@ class TestTrailArrays:
             n = min(max((o - 0.1) / 1.5, 0.0), 1.0)
             expected = colorsys.hsv_to_rgb((180 - 180 * n) / 360, 0.8 + 0.2 * n, 0.7 + 0.3 * n)
             assert np.allclose(c, expected, atol=1e-9)
+
+
+class TestTrailArrayCache:
+    @staticmethod
+    def _sample(i: int) -> tuple:
+        return (float(i), (i * 10.0, -i * 1.0, i * 2.0), None, i / 10.0)
+
+    def test_matches_a_full_conversion_as_the_buffer_grows(self) -> None:
+        cache = view.TrailArrays()
+        buffer: list = []
+        for n in (1, 2, 3, 300, 301, 1000):
+            buffer.extend(self._sample(i) for i in range(len(buffer), n))
+            ts, pos, odba = cache.update(buffer)
+            assert np.array_equal(ts, [p[0] for p in buffer])
+            assert np.array_equal(pos, [p[1] for p in buffer])
+            assert np.array_equal(odba, [p[3] for p in buffer])
+
+    def test_a_new_list_is_converted_from_its_start(self) -> None:
+        cache = view.TrailArrays()
+        cache.update([self._sample(i) for i in range(500)])
+        baked_tail = [self._sample(499), self._sample(500)]  # a bake keeps the last sample
+        ts, pos, _ = cache.update(baked_tail)
+        assert np.array_equal(ts, [499.0, 500.0])
+        assert np.array_equal(pos[1], (5000.0, -500.0, 1000.0))
+
+    def test_samples_without_odba_read_as_zero(self) -> None:
+        _, _, odba = view.TrailArrays().update([(0.0, (0, 0, 0)), (1.0, (1, 1, 1), None, 0.5)])
+        assert np.array_equal(odba, [0.0, 0.5])
+
+    def test_decimation_keeps_block_starts_and_averages_odba(self) -> None:
+        ts = np.arange(10, dtype=float)
+        pos = np.stack([ts, ts, ts], axis=1)
+        odba = np.arange(10, dtype=float)
+        t2, p2, o2 = view.decimate_trail(ts, pos, odba, max_points=3)  # step 3
+        assert np.array_equal(t2, [0.0, 3.0, 6.0, 9.0])
+        assert np.array_equal(p2[:, 0], [0.0, 3.0, 6.0, 9.0])
+        assert np.array_equal(o2, [1.0, 4.0, 7.0, 9.0])  # the last block holds one sample
+        assert view.decimate_trail(ts, pos, odba, max_points=10)[0] is ts

@@ -119,3 +119,62 @@ def odba_colors(odba: np.ndarray) -> np.ndarray:
         ],
     )
     return np.asarray(rgb)
+
+
+def decimate_trail(
+    ts: np.ndarray, pos: np.ndarray, odba: np.ndarray, max_points: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Every ``step``-th sample, ``step`` chosen to keep about ``max_points``; ODBA is the
+    mean over each block of ``step`` samples, so the color shows the block's mean effort
+    rather than one aliased sample."""
+    step = max(1, len(ts) // max_points)
+    if step == 1:
+        return ts, pos, odba
+    starts = np.arange(0, len(ts), step)
+    counts = np.diff(np.r_[starts, len(ts)])
+    return ts[starts], pos[starts], np.add.reduceat(odba, starts) / counts
+
+
+class TrailArrays:
+    """NumPy copies of one append-only trail buffer, extended by only the samples added
+    since the last call.
+
+    The buffer is a list of ``(ts, pos, rot, odba)`` samples, ``pos`` indexable as x, y, z.
+    Converting the whole buffer every frame held Kit's main thread for about 100 ms per frame
+    at 4,600 samples. A different list (a bake starts a new one) or a shorter one is
+    converted from its start. The arrays returned are views: callers must not modify them.
+    """
+
+    def __init__(self) -> None:
+        self._buffer: list | None = None
+        self._first: object = None
+        self._n = 0
+        self._ts = np.empty(0)
+        self._pos = np.empty((0, 3))
+        self._odba = np.empty(0)
+
+    def update(self, buffer: list) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Times (n,), positions (n, 3) and ODBA (n,) of every sample in ``buffer``."""
+        n = len(buffer)
+        if buffer is not self._buffer or n < self._n or (n and buffer[0] is not self._first):
+            self._buffer, self._n = buffer, 0
+            self._first = buffer[0] if n else None
+        if n > self._n:
+            if n > len(self._ts):
+                cap = max(n, 2 * len(self._ts), 256)
+                ts, pos, odba = np.empty(cap), np.empty((cap, 3)), np.empty(cap)
+                ts[: self._n] = self._ts[: self._n]
+                pos[: self._n] = self._pos[: self._n]
+                odba[: self._n] = self._odba[: self._n]
+                self._ts, self._pos, self._odba = ts, pos, odba
+            new = buffer[self._n :]
+            k = len(new)
+            self._ts[self._n : n] = np.fromiter((p[0] for p in new), dtype=np.float64, count=k)
+            self._pos[self._n : n] = np.array(
+                [(p[1][0], p[1][1], p[1][2]) for p in new], dtype=np.float64
+            )
+            self._odba[self._n : n] = np.fromiter(
+                (p[3] if len(p) > 3 else 0.0 for p in new), dtype=np.float64, count=k
+            )
+            self._n = n
+        return self._ts[:n], self._pos[:n], self._odba[:n]

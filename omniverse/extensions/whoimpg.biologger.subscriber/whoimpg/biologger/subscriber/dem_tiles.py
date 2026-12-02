@@ -18,6 +18,7 @@ touched by ``DemTileStreamer``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import math
 import time
@@ -864,13 +865,69 @@ class DemTileStreamer:
             self._loaded.discard(key)
 
 
-class DemGridSource:
-    """One fused DEM for the deployment area, fetched with a custom topobathykit policy.
+HUB_URL = "http://garnet.internal:8797"  # biologger-portal hub
+HUB_DATASET = "112bafb5_30m"  # the hub's canyon mosaic (shelf_canyons.yaml policy, 30 m)
+HUB_MAX_DIM = 1024  # longest side of a crop; agreed cap per track (ask before 2048)
+HUB_TIMEOUT_S = 120.0
+LOCK_STALE_S = HUB_TIMEOUT_S + 60.0  # a lock older than this was left by a crashed launch
 
-    ``/tiles`` only serves the server's default policy, so with a policy configured the viz
-    asks ``POST /fuse`` once for the prefetch bounds (hydrate that area first so it returns
-    from cache), keeps the GeoTIFF in ``cache_dir`` keyed by policy, bounds and resolution,
-    and cuts it into meshes. It never calls ``/tiles`` or the server's policy endpoints.
+
+def hub_crop_grid(meta: dict[str, Any], data: bytes) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Elevation grid and EPSG:3857 pixel centres from a hub crop (``meta`` + ``elevation.bin``).
+
+    ``elevation.bin`` is little-endian float32, ``height`` rows of ``width`` (row 0 north),
+    resampled from the Web Mercator mosaic over ``bounds`` (west, south, east, north degrees,
+    outer edges). Returns the same (elevation, x per column, y per row) as ``parse_geotiff``.
+    """
+    width, height = int(meta["width"]), int(meta["height"])
+    if len(data) != 4 * width * height:
+        raise ValueError(f"elevation.bin has {len(data)} bytes, expected {4 * width * height}")
+    elev = np.frombuffer(data, dtype="<f4").reshape(height, width).astype(np.float32)
+    west, south, east, north = (float(v) for v in meta["bounds"])
+    x0, y0 = latlon_to_mercator(north, west)
+    x1, y1 = latlon_to_mercator(south, east)
+    xs = x0 + (np.arange(width) + 0.5) * (x1 - x0) / width
+    ys = y0 + (np.arange(height) + 0.5) * (y1 - y0) / height
+    return elev, xs, ys
+
+
+def acquire_lock(path: str, stale_s: float) -> bool:
+    """Creates ``path`` exclusively; False while another live holder has it.
+
+    A lock older than ``stale_s`` seconds was left by a launch that died mid-request, and is
+    taken over.
+    """
+    import os
+    import time
+
+    for _ in range(2):
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                age = time.time() - os.path.getmtime(path)
+            except OSError:
+                continue  # removed between the two calls: try again
+            if age < stale_s:
+                return False
+            with contextlib.suppress(OSError):
+                os.remove(path)
+            continue
+        os.write(fd, str(os.getpid()).encode())
+        os.close(fd)
+        return True
+    return False
+
+
+class DemGridSource:
+    """One DEM crop for the deployment area, read from the biologger-portal hub.
+
+    Asks the hub for its terrain crop of the prefetch bounds (``/topobathy/dem/<dataset>/meta``
+    and ``elevation.bin``, at most ``max_dim`` cells a side): the crops the portal's viewer
+    shows, which the hub caches and builds from its own mosaic. Kit never calls topobathykit.
+    The crop is cached in ``cache_dir`` keyed by dataset, bounds and ``max_dim``, so the hub is
+    asked only on a cache miss: one request, ``timeout_s`` at most, no retry. A lock file keeps
+    a second launch from asking while the first waits; without terrain the scene stays flat.
     Same interface as ``DemTileStreamer``; ``update`` is a no-op.
     """
 
@@ -878,21 +935,21 @@ class DemGridSource:
         self,
         get_stage: Callable[[], Any],
         origin: tuple[float, float],
-        service_url: str,
-        policy_yaml: str,
         cache_dir: str,
         log: Callable[[str], None],
-        resolution_m: float = 30.0,
+        hub_url: str = HUB_URL,
+        dataset: str = HUB_DATASET,
+        max_dim: int = HUB_MAX_DIM,
         root: str = DEM_ROOT,
-        timeout_s: float = 3 * 3600.0,
+        timeout_s: float = HUB_TIMEOUT_S,
     ) -> None:
         self._get_stage = get_stage
         self.origin = origin
-        self.service_url = service_url.rstrip("/")
-        self._policy_yaml = policy_yaml
+        self.hub_url = hub_url.rstrip("/")
+        self.dataset = dataset
+        self.max_dim = min(int(max_dim), HUB_MAX_DIM)
         self._cache_dir = cache_dir
         self._log = log
-        self.resolution_m = resolution_m
         self.root = root
         self._timeout_s = timeout_s
         self._generation = 0
@@ -924,56 +981,71 @@ class DemGridSource:
     def shutdown(self) -> None:
         self._generation += 1
 
+    def crop_query(self, bbox: list[float]) -> str:
+        return f"bbox={','.join(f'{v:.4f}' for v in bbox)}&max_dim={self.max_dim}"
+
     def cache_path(self, bbox: list[float]) -> str:
+        """Cache file stem (add ``.json``, ``.bin`` or ``.lock``) for this crop."""
         import hashlib
         import os
 
-        key = hashlib.sha256(
-            f"{self._policy_yaml}|{bbox}|{self.resolution_m}".encode()
-        ).hexdigest()[:16]
-        return os.path.join(self._cache_dir, f"fuse_{key}.tif")
+        key = hashlib.sha256(f"{self.dataset}|{bbox}|{self.max_dim}".encode()).hexdigest()[:16]
+        return os.path.join(self._cache_dir, f"hub_{key}")
 
     async def _load(self, bbox: list[float], generation: int) -> None:
+        import json
         import os
 
-        path = self.cache_path(bbox)
+        stem = self.cache_path(bbox)
         try:
-            if os.path.exists(path):
-                with open(path, "rb") as f:
-                    data = f.read()
-                self._log(f"DEM grid from cache: {path}")
+            if os.path.exists(stem + ".json") and os.path.exists(stem + ".bin"):
+                with open(stem + ".json", encoding="utf-8") as f:
+                    meta = json.load(f)
+                with open(stem + ".bin", "rb") as fb:
+                    data = fb.read()
+                self._log(f"DEM crop from cache: {stem}.bin")
             else:
-                data = await self._fetch(bbox)
                 os.makedirs(self._cache_dir, exist_ok=True)
-                with open(path, "wb") as f:
-                    f.write(data)
-                self._log(f"DEM grid fused and cached: {path} ({len(data) / 1e6:.1f} MB)")
+                if not acquire_lock(stem + ".lock", LOCK_STALE_S):
+                    self._log(
+                        f"DEM crop: another launch is fetching {stem}; no terrain this launch"
+                    )
+                    return
+                try:
+                    meta, data = await self._fetch(bbox)
+                finally:
+                    with contextlib.suppress(OSError):
+                        os.remove(stem + ".lock")
+                with open(stem + ".bin", "wb") as fb:
+                    fb.write(data)
+                with open(stem + ".json", "w", encoding="utf-8") as f:
+                    json.dump(meta, f)
+                self._log(f"DEM crop fetched and cached: {stem}.bin ({len(data) / 1e6:.1f} MB)")
             if generation != self._generation:
                 return
-            elev, xs, ys = parse_geotiff(data)
+            elev, xs, ys = hub_crop_grid(meta, data)
             self._build(elev, xs, ys)
-        except Exception as e:  # network, service and parse errors are logged, not raised
-            self._log(f"DEM grid failed: {e}")
+        except Exception as e:  # network, hub and parse errors are logged; the scene stays flat
+            self._log(f"DEM crop failed, no terrain this launch: {e!r}")
 
-    async def _fetch(self, bbox: list[float]) -> bytes:
+    async def _fetch(self, bbox: list[float]) -> tuple[dict[str, Any], bytes]:
+        """One GET each for the crop's meta and elevation; no retry."""
         import aiohttp
 
-        self._log(f"DEM grid: POST /fuse bbox {bbox} at {self.resolution_m:.0f} m (custom policy)")
-        body = {
-            "bbox": bbox,
-            "resolution": self.resolution_m,
-            "format": "geotiff",
-            "policy_yaml": self._policy_yaml,
-        }
+        base = f"{self.hub_url}/topobathy/dem/{self.dataset}"
+        query = self.crop_query(bbox)
+        self._log(f"DEM crop: GET {base}/meta?{query} (hub, {self._timeout_s:.0f} s timeout)")
         timeout = aiohttp.ClientTimeout(total=self._timeout_s)
-        async with (
-            aiohttp.ClientSession(timeout=timeout) as session,
-            session.post(f"{self.service_url}/fuse", json=body) as resp,
-        ):
-            if resp.status != 200:
-                raise RuntimeError(f"HTTP {resp.status}: {(await resp.text())[:200]}")
-            data: bytes = await resp.read()
-            return data
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(f"{base}/meta?{query}") as resp:
+                if resp.status != 200:
+                    raise RuntimeError(f"meta HTTP {resp.status}: {(await resp.text())[:200]}")
+                meta: dict[str, Any] = await resp.json()
+            async with session.get(f"{base}/elevation.bin?{query}") as resp:
+                if resp.status != 200:
+                    raise RuntimeError(f"elevation HTTP {resp.status}: {(await resp.text())[:200]}")
+                data: bytes = await resp.read()
+        return meta, data
 
     def _build(self, elev: np.ndarray, xs: np.ndarray, ys: np.ndarray) -> None:
         stage = self._get_stage()

@@ -554,14 +554,9 @@ def register(ext: CreateSetupExtension) -> Any:
         prim = _stage().GetPrimAtPath(
             ext._entities_state.get(ext._active_eid, {}).get("path") or "/"
         )
+        # The pose (tag point), not the model's origin
         position = (
-            list(
-                UsdGeom.Xformable(prim)
-                .ComputeLocalToWorldTransform(Usd.TimeCode.Default())
-                .ExtractTranslation()
-            )
-            if prim.IsValid() and not prim.IsPseudoRoot()
-            else None
+            list(ext._animal_origin(prim)) if prim.IsValid() and not prim.IsPseudoRoot() else None
         )
         return {
             "seconds": seconds,
