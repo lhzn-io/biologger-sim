@@ -61,6 +61,8 @@ more accurate acausal techniques:
     - **Attachment Angles**: Computes the body-frame alignment by averaging the gravity vector
       across the entire deployment.
     - **Magnetometer**: Fits a sphere to all magnetometer samples to find the hard-iron offsets.
+      A sphere corrects hard iron only; the full ellipsoid fit also corrects soft iron and axis
+      misalignment :cite:p:`gebre2006`.
 
 3.  **Zero-Phase Filtering**: Uses a centered moving average (R-style ``filter(sides=2)``), which
     has no phase shift or group delay.

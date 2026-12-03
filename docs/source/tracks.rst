@@ -11,7 +11,9 @@ these docs.
 Dead reckoning
 --------------
 
-Lab mode integrates the animal's velocity through the water from its heading and a speed:
+Lab mode integrates the animal's velocity through the water from its heading and a speed, the
+method reviewed for marine animals by :cite:t:`wilson2007` and set out step by step by
+:cite:t:`bidder2015`:
 
 .. math::
 
@@ -36,11 +38,14 @@ Post-facto exports use a constant speed (``dead_reckoning.constant_speed_m_s``, 
 ``constant``. When a config sets ``odba_scaled``, the run warns and the bundle's
 ``dead_reckoning`` step records the configured model as ``configured_speed_model``. The bundle
 records the speed used for each sample as ``speed_m_s``. ``PostFactoProcessor.calibrate_from_batch_data`` in
-:src:`processors/lab.py` performs the integration.
+:src:`processors/lab.py` performs the integration. Speed is the least certain input: none of
+these tags carries a speed sensor. ODBA tracks speed in most species tested, but its slope
+varies between individuals and with calibration and tag placement
+:cite:p:`bidder2012,garde2022`.
 
 **Heading is magnetic.** The heading comes from the tilt-compensated magnetometer
 (``atan2(-m_y, m_x)`` after the attachment rotation and the per-sample pitch and roll
-rotation). biologger-sim applies no declination. Near pitch :math:`\pm 90^\circ` the roll is
+rotation; :cite:p:`caruso2000`). biologger-sim applies no declination. Near pitch :math:`\pm 90^\circ` the roll is
 numerically undefined, so the heading is undefined too and can jump. The heading is NaN only
 where pitch or roll is missing.
 
@@ -80,8 +85,15 @@ integrated track relative to the fixes (:func:`~biologger_sim.core.track_models.
    ``heading_correction_deg``. When the dead-reckoned fix-to-fix displacement is under 1 m, the
    rotation is undefined and the track falls back to fix interpolation.
 
+   Pinning is the one-interval case of the verified position correction of
+   :cite:t:`gunner2021a`, which applies such a correction between each pair of consecutive
+   fixes. Statistical alternatives that fuse dead reckoning with sparse fixes and report
+   uncertainty are the Bayesian melding of :cite:t:`liu2015` and the state-space model of
+   :cite:t:`wensveen2015`.
+
 ``fix_interpolation``
-   Linear in time between the fixes (the mean of a Brownian bridge). It ignores heading, so it
+   Linear in time between the fixes (the mean of a Brownian bridge, the movement model
+   :cite:t:`liu2015` place between fixes). It ignores heading, so it
    is the only option for a tag without a magnetometer. Depth and orientation still come from
    the tag.
 
@@ -91,7 +103,8 @@ and the bundle reports the model actually used (``track_model_used``).
 Ocean current correction
 ------------------------
 
-The water moves too. When ``dead_reckoning.current_correction.forcingkit_url`` is set, the
+The water moves too, and dead-reckoning error grows fastest for animals that move in a moving
+medium :cite:p:`gunner2021b`. When ``dead_reckoning.current_correction.forcingkit_url`` is set, the
 velocity over ground includes the current :math:`(u, v)` at the animal's position, time and
 depth:
 
@@ -112,7 +125,7 @@ How biologger-sim obtains the current
    clamped to 0).
 3. forcingkit's trajectory interpolation samples ``u`` and ``v`` from the parent ocean model at
    those points. forcingkit, not the simulator, chooses the donor model by coverage (NECOFS on
-   the Northeast shelf, HYCOM where NECOFS has none). forcingkit reports the donor it used, and
+   the Northeast shelf, HYCOM :cite:p:`chassignet2007hycom` where NECOFS has none). forcingkit reports the donor it used, and
    the bundle's ``current_correction`` step records it as ``donor_used``. forcingkit serves
    NECOFS regridded onto 200 m cells and 10 m levels (``vertical_spacing_m``). The 200 m grid
    suggests more detail than the model has, because its values are interpolated from NECOFS's
@@ -180,8 +193,9 @@ Two regional models cover the Northeast shelf break, each on its own grid:
      - NECOFS (GOM7 hindcast)
      - DOPPIO
    * - Model
-     - FVCOM, UMass Dartmouth (SMAST)
-     - ROMS, Rutgers University Ocean Modeling Group
+     - FVCOM, UMass Dartmouth (SMAST) :cite:p:`chen2003fvcom,chen2006fvcom`
+     - ROMS :cite:p:`shchepetkin2005roms`, Rutgers University Ocean Modeling Group
+       :cite:p:`lopez2020doppio`
    * - Horizontal grid
      - Unstructured triangles; finer along the slope and canyons, coarser offshore
      - Curvilinear cells of about 7 km

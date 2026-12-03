@@ -136,7 +136,9 @@ Where :math:`\phi_{att}` is attachment roll and :math:`\theta_{att}` is attachme
 3. Window Management (Causal Gsep)
 ----------------------------------
 A trailing moving average over ``filt_len=48`` samples (3 seconds at 16 Hz) estimates the static
-(gravity) component. Dynamic acceleration is the residual.
+(gravity) component. Dynamic acceleration is the residual. ODBA, its summed absolute value, is
+the activity proxy of :cite:t:`wilson2006`; :cite:t:`qasem2012` compare it with the vector norm
+(VeDBA).
 
 .. code-block:: python
 
@@ -411,11 +413,12 @@ without angles turns by its yaw only, with a warning. Lab Mode ignores these per
 3. Fits each segment's ``mount_yaw_deg`` in the sim's own convention: the yaw whose pitch,
    leveled by the segment's attachment angles as Lab Mode levels it, best follows the climb
    rate (records faster than 0.1 m/s below 5 m), with a 95% interval from a bootstrap over
-   hours.
+   hours. Matching the tag's pitch to the depth sensor's climb rate is the attachment-angle
+   calibration of :cite:t:`kawatsu2010`.
 4. Checks each changepoint within 24 h each side: the share of steep records
    (``|pitch| >= 30`` deg) whose pitch has the climb's sign, and the depth-rate speed
-   climb / sin(pitch), each side under its own mount and the after side under the before
-   mount. A **turn** (yaw changes by 20 deg or more) moved the tag's forward axis; a **tilt**
+   climb / sin(pitch) :cite:p:`miller2004`, each side under its own mount and the after side
+   under the before mount. A **turn** (yaw changes by 20 deg or more) moved the tag's forward axis; a **tilt**
    changed only the attachment roll and pitch.
 
 It prints the ``calibration`` block, with one ``mount_segments`` entry per turn (tilts

@@ -22,6 +22,7 @@ extensions = [
     "sphinx.ext.intersphinx",
     "sphinx.ext.mathjax",
     "sphinx.ext.extlinks",
+    "sphinxcontrib.bibtex",
 ]
 
 templates_path: list[str] = ["_templates"]
@@ -86,3 +87,9 @@ def linkcode_resolve(domain: str, info: dict[str, str]) -> str | None:
     except ValueError:
         return None  # defined outside this repository
     return f"{GITHUB}/blob/{COMMIT}/{rel.as_posix()}#L{start}-L{start + len(lines) - 1}"
+
+
+# References (docs/source/references.bib, listed on references.rst). Citations read author-year.
+bibtex_bibfiles = ["references.bib"]
+bibtex_reference_style = "author_year"
+bibtex_default_style = "alpha"

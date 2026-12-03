@@ -5,7 +5,9 @@ Omniverse Visualization
 The ``biologger-sim`` visualizer is an NVIDIA Omniverse Kit app that renders a 3D model of the
 tracked animal and moves it with the tag data. The app is built from the Kit App Template in the
 separate ``biologger-viz`` repository. It runs the ``whoimpg.biologger.subscriber`` extension,
-whose source is in this repository.
+whose source is in this repository. For the ocean model fields themselves in 3D (depth maps,
+sections, isosurfaces, streamtubes and trajectories in a browser), see 3DSeaVizKit
+:cite:p:`gao2027seavizkit`.
 
 .. toctree::
    :maxdepth: 2

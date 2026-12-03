@@ -32,13 +32,15 @@ dev = [
     "pre-commit",
     "sphinx",
     "lhzn-sphinx-theme>=0.1.1,<0.2",
+    "sphinxcontrib-bibtex>=2.6",
     "pandas-stubs",
     "types-PyYAML"
 ]
 # The documentation build (Cloudflare Pages runs `pip install -e ".[docs]"`).
 docs = [
     "sphinx",
-    "lhzn-sphinx-theme>=0.1.1,<0.2"
+    "lhzn-sphinx-theme>=0.1.1,<0.2",
+    "sphinxcontrib-bibtex>=2.6"
 ]
 gpu = [
     "warp-lang"
