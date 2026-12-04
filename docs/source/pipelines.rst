@@ -469,7 +469,7 @@ stable key, recorded as ``donor_used``), ``model_label``, ``model_credit``, ``w_
 (``model`` or ``continuity``) and ``caveat``; the run records them as ``donor_label``,
 ``donor_credit``, ``w_source`` and ``donor_caveat``, and the portal shows them in place of the
 store's name. ``w``, when the store has it, is sampled with ``u`` and ``v``.
-``vertical_spacing_m`` does not apply, since the store keeps its own levels.
+``z_bands`` and ``vertical_spacing_m`` do not apply, since the store keeps its own levels.
 
 .. code-block:: yaml
 
@@ -482,7 +482,8 @@ store's name. ``w``, when the store has it, is sampled with ``u`` and ``v``.
        max_passes: 30                            # sampling passes at most
        convergence_m: 50.0                       # stop once the placed track moves less
        window_s: 21600.0                         # request the current in 6 h windows
-       vertical_spacing_m: 10.0                  # parent-ocean store spacing
+       z_bands: [[1, 10], [2, 60], [5, 150], [10, 300]]   # store levels near the surface
+       vertical_spacing_m: 25.0                  # store level spacing below the last band
        cache_dir: null                           # client chunk cache (null: client default)
        timeout_s: 1800.0                         # wait for a store that is not cached yet
 

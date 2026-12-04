@@ -785,6 +785,7 @@ class PostFactoProcessor(BiologgerProcessor):
             "forcingkit_url": cfg.forcingkit_url,
             "sample_interval_s": cfg.sample_interval_s,
             "vertical_spacing_m": cfg.vertical_spacing_m,
+            "z_bands": [list(b) for b in cfg.z_bands] if cfg.z_bands else None,
             "window_s": cfg.window_s,
         }
         self.current_correction_record = record
@@ -813,6 +814,10 @@ class PostFactoProcessor(BiologgerProcessor):
             # A named model goes to forcingkit with every request; the store it serves must be
             # that model's (an older service ignores the option and picks its own).
             ocean_options: dict[str, Any] = {"vertical_spacing_m": cfg.vertical_spacing_m}
+            # Finer levels near the surface (CurrentCorrectionConfig.z_bands), only when set, so
+            # a request without them is the one a uniform-level service has always answered.
+            if cfg.z_bands:
+                ocean_options["z_bands"] = [list(b) for b in cfg.z_bands]
             if cfg.donor:
                 ocean_options["donor"] = cfg.donor
                 record["donor_requested"] = cfg.donor

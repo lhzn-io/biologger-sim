@@ -196,6 +196,27 @@ class TestNamedDonor:
             CurrentCorrectionConfig(ocean_store=tmp_path, donor="necofs")
 
 
+class TestZBands:
+    def test_asks_for_finer_levels_near_the_surface_by_default(self) -> None:
+        sampler = FakeSampler()
+        cfg = CurrentCorrectionConfig(forcingkit_url="http://fk.test", max_passes=1)
+        proc = _processor(cfg, sampler)
+        bands = [[1.0, 10.0], [2.0, 60.0], [5.0, 150.0], [10.0, 300.0]]
+        assert sampler.calls[0]["z_bands"] == bands
+        assert sampler.calls[0]["vertical_spacing_m"] == 25.0
+        assert proc.current_correction_record["z_bands"] == bands
+
+    def test_none_asks_for_uniform_levels(self) -> None:
+        sampler = FakeSampler()
+        cfg = CurrentCorrectionConfig(
+            forcingkit_url="http://fk.test", z_bands=None, vertical_spacing_m=10.0, max_passes=1
+        )
+        proc = _processor(cfg, sampler)
+        assert "z_bands" not in sampler.calls[0]
+        assert sampler.calls[0]["vertical_spacing_m"] == 10.0
+        assert proc.current_correction_record["z_bands"] is None
+
+
 def _processor(cfg: CurrentCorrectionConfig, sampler: Any, georef: Any = ORIGIN) -> Any:
     proc = PostFactoProcessor(
         dr_cfg=DeadReckoningConfig(current_correction=cfg),

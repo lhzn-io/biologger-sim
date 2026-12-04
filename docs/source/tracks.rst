@@ -127,9 +127,14 @@ How biologger-sim obtains the current
    those points. forcingkit, not the simulator, chooses the donor model by coverage (NECOFS on
    the Northeast shelf, HYCOM :cite:p:`chassignet2007hycom` where NECOFS has none). forcingkit reports the donor it used, and
    the bundle's ``current_correction`` step records it as ``donor_used``. forcingkit serves
-   NECOFS regridded onto 200 m cells and 10 m levels (``vertical_spacing_m``). The 200 m grid
-   suggests more detail than the model has, because its values are interpolated from NECOFS's
-   own triangles.
+   NECOFS regridded onto 200 m cells and fixed depth levels: every 1 m to 10 m, 2 m to 60 m,
+   5 m to 150 m, 10 m to 300 m and 25 m below (``z_bands``, then ``vertical_spacing_m``). The
+   200 m grid suggests more detail than the model has, because its values are interpolated
+   from NECOFS's own triangles. The levels are fine near the surface because NECOFS's top
+   layers are 1 to 2 m thick and its summer shear is strong there: uniform 10 m levels, used
+   until 2026-12-04, differed from NECOFS's own profiles by a median 6.0 cm/s (p95 20 cm/s) in
+   the top 25 m, which over WHOI.001's 1.8 days added 1.24 km of drift. With the bands it is
+   a median 0.3 cm/s (p95 1.3 cm/s), most of it the regrid's horizontal part.
 4. biologger-sim interpolates the samples linearly in time back to every record. It integrates
    them over the same time steps as dead reckoning, so the drift and the animal's swimming
    share one clock.
@@ -174,7 +179,8 @@ Configuration (post-facto mode):
        ocean_store: null                         # a local z-v3 store instead (pipelines page)
        donor: null                               # a forcingkit model by name (necofs, doppio, hycom)
        sample_interval_s: 60.0
-       vertical_spacing_m: 10.0
+       z_bands: [[1, 10], [2, 60], [5, 150], [10, 300]]   # [spacing, down to] m; null: uniform
+       vertical_spacing_m: 25.0                  # below the last band
        cache_dir: null                           # client chunk cache (null: client default)
        timeout_s: 1800.0
        max_passes: 30                            # sampling passes at most (1: water track only)

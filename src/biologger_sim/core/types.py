@@ -107,8 +107,17 @@ class CurrentCorrectionConfig(BaseModel):
     donor: str | None = None
     # One forcing sample per interval; the parent ocean resolves hours and kilometers.
     sample_interval_s: float = Field(default=60.0, gt=0.0)
-    # Vertical spacing of the parent-ocean store; parent models are coarser than this at depth.
-    vertical_spacing_m: float = Field(default=10.0, gt=0.0)
+    # Levels of the parent-ocean store: (spacing_m, down_to_m) bands from the surface down, with
+    # vertical_spacing_m below the last band. Uniform 10 m levels lost NECOFS's near-surface
+    # shear: against its own sigma profiles they differed by a median 6.0 cm/s (p95 20 cm/s) in
+    # the top 25 m, 1.24 km of drift over WHOI.001 (2026-12-04); with these bands, and fewer
+    # levels, it is a median 0.3 cm/s (p95 1.3 cm/s). None asks for uniform levels every
+    # vertical_spacing_m. Needs a forcingkit service that takes z_bands (an older one ignores it
+    # and serves uniform levels). A local ocean_store keeps its own levels, so neither applies.
+    z_bands: list[tuple[float, float]] | None = Field(
+        default_factory=lambda: [(1.0, 10.0), (2.0, 60.0), (5.0, 150.0), (10.0, 300.0)]
+    )
+    vertical_spacing_m: float = Field(default=25.0, gt=0.0)
     # The current is requested in windows of this many seconds (one forcing store each), which
     # bounds memory on long or wide tracks; None asks for the whole track at once.
     window_s: float | None = Field(default=21600.0, gt=0.0)
