@@ -54,7 +54,16 @@ from omni.kit.window.title import get_main_window_title
 # Use standard USD for main thread updates to ensure compatibility with Hydra
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade, Vt
 
-from . import agent_control, dem_tiles, geo_overlay, hud, scene_look, view_scale
+from . import (
+    agent_control,
+    dem_tiles,
+    geo_overlay,
+    hud,
+    overlay_track,
+    scene_look,
+    timeline_strip,
+    view_scale,
+)
 from .bathymetry import BathymetryBridge
 
 if TYPE_CHECKING:
@@ -88,6 +97,14 @@ LOOK_SETTINGS = "/exts/whoimpg.biologger.subscriber/look"
 # Trail position and ODBA averaged over this many record seconds (0: every sample)
 TRAIL_SMOOTHING_SETTING = f"{LOOK_SETTINGS}/trailSmoothingS"
 DEFAULT_TRAIL_SMOOTHING_S = 2.0
+# The trail drawn as a screen-space line instead of tubes (overlay_track); on by default
+TRAIL_OVERLAY_SETTING = f"{LOOK_SETTINGS}/trailOverlay"
+# Clip state of a hidden baked segment whose curve is out of date (see _rerender_baked_trails)
+STALE_CURVE = -1.0
+# Out-of-date baked segments re-rendered per frame until this much time is spent (at
+# least one): a width step re-rendered all 789 segments of a 44 h record in one frame,
+# about 27 s
+STALE_RENDER_BUDGET_S = 0.008
 
 # Tag attachment point of each animal model, in the model's own units (meters, Y up, nose
 # toward +Z). The animal's pose places this point, so the model sits around the tag as the
@@ -675,6 +692,9 @@ class CreateSetupExtension(omni.ext.IExt):
         # Vertical exaggeration of the whole scene about sea level (see
         # set_vertical_exaggeration); trail buffers keep true positions
         self._vexag = 1.0
+        self._overlay_track: overlay_track.OverlayTrack | None = None
+        self._trail_hidden_for_overlay = False  # /World/Trails hidden by the overlay
+        self._animal_reaches_cm: dict[int, float] = {}  # tag point to far end, overlay trim
         # Seafloor detail texture (decoration, off by default; T toggles it): wanted state, and
         # the state last applied to the seabed material (None until the DEM material exists)
         self._seafloor_detail = bool(self._settings.get(f"{LOOK_SETTINGS}/seafloorDetail"))
@@ -909,6 +929,11 @@ class CreateSetupExtension(omni.ext.IExt):
         self._trail_auto_checkbox = check(self._trail_width_auto)
         self._trail_auto_checkbox.model.add_value_changed_fn(
             lambda m: self.set_trail_width_auto(m.get_value_as_bool())
+        )
+        # Mirrors look/trailOverlay (overlay_track), which _update_trail reads
+        self._trail_overlay_checkbox = check(bool(self._settings.get(TRAIL_OVERLAY_SETTING)))
+        self._trail_overlay_checkbox.model.add_value_changed_fn(
+            lambda m: self._settings.set(TRAIL_OVERLAY_SETTING, m.get_value_as_bool())
         )
         self._detail_checkbox = check(self._seafloor_detail)
         self._detail_checkbox.model.add_value_changed_fn(
@@ -1146,10 +1171,11 @@ class CreateSetupExtension(omni.ext.IExt):
             sim_id = state.get("id", "Unknown")
 
         # Time of the pose drawn: the live playhead, or the replay head
+        replay_ts: float | None = None
         if self._live_sync_active and not self._is_catching_up:
             shown_ts = self._live_playhead or self._latest_timestamp
         elif self._session_start_time > 0:
-            shown_ts = self._session_start_time + self._replay_head()
+            shown_ts = replay_ts = self._session_start_time + self._replay_head()
         else:
             shown_ts = self._latest_timestamp
         if shown_ts > 0:
@@ -1164,138 +1190,77 @@ class CreateSetupExtension(omni.ext.IExt):
         t_ref = float(fixes[0]["t"]) if since_fix else self._session_start_time
         elapsed_s = shown_ts - t_ref if shown_ts > 0 and t_ref > 0 else None
 
-        # Physics / Telemetry
+        # Readouts of the pose drawn. In replay, the history sample at the replay head (the
+        # same one the strip's readout shows), with speeds over the strip's 1 s window, and
+        # the path from the sample 1 s earlier; VeDBA is not kept in the history. Live, the
+        # newest sample, and the path from the sample before it.
         phys = self._latest_physics_data or {}
+        rot_data = state.get("rot_data")
+        p_now = p_prev = None
+        replay = None
+        hist = self._entity_history.get(self._active_eid) if self._active_eid != -1 else None
+        if replay_ts is not None and hist:
+            replay = timeline_strip.history_readout(hist, replay_ts)
+        if replay is not None and hist:
+            rot_data = list(replay.rot)
+            p_now = self._history_point(hist, replay.i)
+            if replay.j is not None:
+                p_prev = self._history_point(hist, replay.j)
+        elif self._active_eid != -1:
+            active_trail = self._entities_trail_buffers.get(self._active_eid)
+            buf = active_trail["buffer"] if active_trail else None
+            if buf:
+                p_now = buf[-1]
+                for k in range(len(buf) - 2, -1, -1):
+                    if buf[k][0] != p_now[0]:  # the last sample with a distinct time
+                        p_prev = buf[k]
+                        break
 
-        # Attack Angle & Sideslip Calculation
+        # Path pitch and heading, and the attack angle and sideslip (body frame)
         alpha_val = 0.0
         beta_val = 0.0
-        est_3d_vel = 0.0  # speed along the trail, gates the attack angle below
-
-        if self._active_eid != -1:
-            active_trail = self._entities_trail_buffers.get(self._active_eid)
-            # Allow display if we have AT LEAST 1 point (for Position)
-            if active_trail and active_trail["buffer"] and len(active_trail["buffer"]) > 1:
-                # Look back logic for distinct timestamps
-                # (omitted for brevity, assume valid p_prev found)
-                # Find distinct timestamp
-                p_now = active_trail["buffer"][-1]
-                p_prev = None
-                for i in range(len(active_trail["buffer"]) - 2, -1, -1):
-                    if active_trail["buffer"][i][0] != p_now[0]:
-                        p_prev = active_trail["buffer"][i]
-                        break
-
-                # Calculate speed if we found a valid previous point
-                if p_prev:
-                    pos_cur = p_now[1]
-                    pos_old = p_prev[1]
-                    # Mypy thinks this might be datetime so we explicitly cast and rename
-                    ts_now = float(p_now[0])
-                    ts_prev = float(p_prev[0])
-                    delta_time = ts_now - ts_prev
-                    if delta_time > 0.0001:
-                        dx = (pos_cur[0] - pos_old[0]) / 100.0  # cm -> m
-                        dy = (pos_cur[1] - pos_old[1]) / 100.0
-                        dz = (pos_cur[2] - pos_old[2]) / 100.0
-
-                        est_3d_vel = math.sqrt(dx * dx + dy * dy + dz * dz) / delta_time
-
-        # Attack Angle & Sideslip Calculation
         path_str = "Path pitch --   heading --"
-        if self._active_eid != -1:
-            active_trail = self._entities_trail_buffers.get(self._active_eid)
-            if active_trail and active_trail["buffer"] and len(active_trail["buffer"]) > 1:
-                p_now = active_trail["buffer"][-1]
-                p_prev = None
-                for i in range(len(active_trail["buffer"]) - 2, -1, -1):
-                    if active_trail["buffer"][i][0] != p_now[0]:
-                        p_prev = active_trail["buffer"][i]
-                        break
-                if p_prev:
-                    pos_cur = p_now[1]
-                    pos_old = p_prev[1]
-                    # Explicit cast to appease Mypy
-                    ts_now = float(p_now[0])
-                    ts_prev = float(p_prev[0])
-                    delta_time = ts_now - ts_prev
-                    if delta_time > 0.0001:
-                        dx = (pos_cur[0] - pos_old[0]) / 100.0  # cm -> m
-                        dy = (pos_cur[1] - pos_old[1]) / 100.0
-                        dz = (pos_cur[2] - pos_old[2]) / 100.0
+        if p_now is not None and p_prev is not None:
+            delta_time = float(p_now[0]) - float(p_prev[0])
+            disp = Gf.Vec3f(p_now[1]) - Gf.Vec3f(p_prev[1])  # cm
+            dist_3d = disp.GetLength() / 100.0
+            if delta_time > 0.0001 and dist_3d > 0.00001 and dist_3d / delta_time > 0.01:
+                vel_vec = disp.GetNormalized()
+                # Pitch = asin(dy) since it's normalized Y-up
+                path_pitch = math.degrees(math.asin(max(min(vel_vec[1], 1.0), -1.0)))
+                # Heading = atan2(dx, -dz) (USD convention: -Z is fwd)
+                path_heading = math.degrees(math.atan2(vel_vec[0], -vel_vec[2]))
+                path_str = f"Path pitch {path_pitch:+.1f}°   heading {path_heading % 360:.0f}°"
+                # World velocity -> body velocity; alpha in the vertical (Y) and beta in the
+                # lateral (X) plane, both against forward (-Z)
+                vel_body = p_now[2].GetInverse().Transform(vel_vec)
+                alpha_val = math.degrees(math.atan2(vel_body[1], -vel_body[2]))
+                beta_val = math.degrees(math.atan2(vel_body[0], -vel_body[2]))
 
-                        if est_3d_vel > 0.01:  # Avoid division by zero or tiny vectors
-                            rot = p_now[2]
-                            # fwd = rot.Transform(Gf.Vec3f(0, 0, -1))  # Forward vector in USD space
-
-                            # Velocity vector is directional, normalize by distance (not speed!)
-                            # dx, dy, dz are displacements in meters
-                            dist_3d = math.sqrt(dx * dx + dy * dy + dz * dz)
-                            if dist_3d > 0.00001:
-                                vel_vec = Gf.Vec3f(dx, dy, dz) / dist_3d
-
-                                # Calculate Path Pitch/Heading from velocity vector
-                                # Pitch = asin(dy) since it's normalized Y-up
-                                path_pitch = math.degrees(
-                                    math.asin(max(min(vel_vec[1], 1.0), -1.0))
-                                )
-                                # Heading = atan2(dx, -dz) (USD convention: -Z is fwd)
-                                path_heading = math.degrees(math.atan2(vel_vec[0], -vel_vec[2]))
-                                path_str = (
-                                    f"Path pitch {path_pitch:+.1f}°   "
-                                    f"heading {path_heading % 360:.0f}°"
-                                )
-
-                            else:
-                                vel_vec = Gf.Vec3f(0, 0, 0)
-
-                            # Calculate Alpha (AoA) and Beta (Sideslip) in Body Frame
-                            # Transforms World Velocity -> Body Velocity
-                            vel_body = rot.GetInverse().Transform(vel_vec)
-
-                            # Alpha (Pitch): Angle between Vertical (Y) and Forward (-Z)
-                            # Beta (Sideslip): Angle between Lateral (X) and Forward (-Z)
-
-                            # Note: vel_body is normalized IF vel_vec was normalized.
-                            # Standard atan2 handles magnitude.
-
-                            alpha_val = math.degrees(math.atan2(vel_body[1], -vel_body[2]))
-                            beta_val = math.degrees(math.atan2(vel_body[0], -vel_body[2]))
-
-        # Data extraction
-        depth_val = phys.get("d", 0.0)
-
-        # Telemetry Velocities
-        sim_3d_vel = float(phys.get("v", 0.0))
-        sim_v_vel = float(phys.get("vv", 0.0))
-
-        # Telemetry H. Vel = sqrt(3D^2 - V^2)
-        diff_sq = sim_3d_vel**2 - sim_v_vel**2
-        sim_h_vel = math.sqrt(diff_sq) if diff_sq > 0 else 0.0
+        # Depth, speeds and effort
+        if replay is not None:
+            depth_val = replay.depth
+            sim_3d_vel, sim_h_vel, sim_v_vel = replay.speed, replay.h_speed, replay.v_speed
+            odba_val: float = replay.odba
+            vedba_val: float | None = None
+        else:
+            depth_val = float(phys.get("d", 0.0))
+            sim_3d_vel = float(phys.get("v", 0.0))
+            sim_v_vel = float(phys.get("vv", 0.0))
+            # Telemetry H. Vel = sqrt(3D^2 - V^2)
+            diff_sq = sim_3d_vel**2 - sim_v_vel**2
+            sim_h_vel = math.sqrt(diff_sq) if diff_sq > 0 else 0.0
+            odba_val = float(phys.get("odba", 0.0))
+            vedba_val = float(phys.get("vedba", 0.0))
 
         # Attitude
-        # rot_str = self._get_rph(state.get("rot_data"))
-        # Extract RPH values for direct display
-        rph_tuple = self._get_rph_values(state.get("rot_data"))
+        rph_tuple = self._get_rph_values(rot_data)
         roll_val, pitch_val, heading_val = rph_tuple if rph_tuple else (0.0, 0.0, 0.0)
 
-        # ODBA / VeDBA
-        odba_val = phys.get("odba", 0.0)
-        vedba_val = phys.get("vedba", 0.0)
-
-        # Current Position (from Active Trail if available, else Physics)
-        # We calculated pos_cur above if trail exists
+        # Position of the sample shown, scene centimeters to meters
         pos_val = [0.0, 0.0, 0.0]
-        if self._active_eid != -1:
-            active_trail = self._entities_trail_buffers.get(self._active_eid)
-            if active_trail and active_trail["buffer"]:
-                p_now = active_trail["buffer"][-1]
-                pos_cur = p_now[1]
-                pos_val = [
-                    pos_cur[0] / 100.0,
-                    pos_cur[1] / 100.0,
-                    pos_cur[2] / 100.0,
-                ]  # Convert cm to m
+        if p_now is not None:
+            pos_val = [p_now[1][0] / 100.0, p_now[1][1] / 100.0, p_now[1][2] / 100.0]
 
         # Seafloor under the animal from the fused DEM grid (scene x is east, z is south)
         seafloor_val: float | None = None
@@ -1324,7 +1289,7 @@ class CreateSetupExtension(omni.ext.IExt):
             h_speed=sim_h_vel,
             v_speed=sim_v_vel,
             odba=float(odba_val),
-            vedba=float(vedba_val),
+            vedba=vedba_val,
             seafloor=seafloor_val,
         )
 
@@ -1346,7 +1311,7 @@ class CreateSetupExtension(omni.ext.IExt):
         h_speed: float,
         v_speed: float,
         odba: float,
-        vedba: float,
+        vedba: float | None,
         seafloor: float | None,
     ) -> None:
         """Writes the HUD readouts (hud.py); the HUD caches them across rebuilds."""
@@ -1400,7 +1365,8 @@ class CreateSetupExtension(omni.ext.IExt):
             f"Roll {roll:+.1f}°   Pitch {pitch:+.1f}°   Heading {heading % 360:.0f}°",
             orient_style,
         )
-        h.set("effort", f"ODBA {odba:.2f}   VeDBA {vedba:.2f}")
+        vedba_str = "--" if vedba is None else f"{vedba:.2f}"
+        h.set("effort", f"ODBA {odba:.2f}   VeDBA {vedba_str}")
         h.set("path", path_info, path_style)
         h.set("aoa", f"Attack angle {alpha:+.1f}°   Sideslip {beta:+.1f}°")
         mode = "REPLAY" if not self._live_sync_active or self._is_catching_up else "LIVE"
@@ -1864,6 +1830,14 @@ class CreateSetupExtension(omni.ext.IExt):
         q = Gf.Slerp(a, q1, q2)
         return {"phys": {"d": p[2], "px": p[0], "py": p[1]}, "quat": q}
 
+    def _history_point(self, hist: dict, k: int) -> tuple[float, Gf.Vec3f, Gf.Quatf]:
+        """History sample ``k`` as a trail-buffer point: time, scene position (cm, before the
+        vertical exaggeration) and orientation."""
+        px, py, d = hist["pos"][k]
+        pos = Gf.Vec3f(py * 100.0, -d * 100.0, -px * 100.0)
+        quat = self._compute_orientation(list(hist["rot"][k]), is_euler=True)
+        return float(hist["times"][k]), pos, quat
+
     def _spawn_animal(self, eid: int, state: dict) -> None:
         """Starts loading an entity's animal asset; its path is PENDING until it lands."""
         task = asyncio.ensure_future(
@@ -2319,6 +2293,18 @@ class CreateSetupExtension(omni.ext.IExt):
         self._switch_to_timeline_mode()
         self._replay_time = float(seconds)
 
+    def set_replay_head(self, seconds: float) -> None:
+        """set_replay_time for the HUD timeline strip, which calls this every frame while it
+        plays or is dragged: switches to timeline mode only once."""
+        if self._live_sync_active or self._replay_time is None:
+            self._is_catching_up = False
+            self._live_sync_active = False
+            self._mode_toggle_btn.text = "MODE: TIMELINE"
+            self._mode_toggle_btn.style = {"background_color": 0xFF805000}
+            if self._timeline.is_playing():
+                self._timeline.pause()
+        self._replay_time = float(seconds)
+
     def _replay_head(self) -> float:
         """Replay time in seconds from the session start: the scripted one, else the timeline's."""
         return (
@@ -2431,7 +2417,7 @@ class CreateSetupExtension(omni.ext.IExt):
         if not stage:
             return
 
-        prim = stage.GetPrimAtPath(self._trail_prim_path)
+        prim = self._trail_root(stage)
         if prim.IsValid():
             imageable = UsdGeom.Imageable(prim)
             if enabled:
@@ -2495,6 +2481,8 @@ class CreateSetupExtension(omni.ext.IExt):
             parent_prim = stage.GetPrimAtPath(self._trail_prim_path)
             if parent_prim.IsValid():
                 UsdGeom.Imageable(parent_prim).MakeInvisible()
+            if self._overlay_track is not None:
+                self._overlay_track.clear()
             return
 
         # In replay (timeline) mode the trail ends at the replay time, as it did when the
@@ -2502,6 +2490,23 @@ class CreateSetupExtension(omni.ext.IExt):
         cutoff = None
         if not self._live_sync_active or self._is_catching_up:
             cutoff = self._session_start_time + self._replay_head()
+
+        # The whole trail as a screen-space line (overlay_track), tubes hidden
+        overlay = bool(self._settings.get(TRAIL_OVERLAY_SETTING))
+        box = getattr(self, "_trail_overlay_checkbox", None)
+        if box is not None and box.model.get_value_as_bool() != overlay:
+            box.model.set_value(overlay)  # set through /agent/settings
+        if overlay:
+            self._update_trail_overlay(stage, cutoff)
+            self._last_trail_update_ms = (time.perf_counter() - t0) * 1000.0
+            return
+        if self._trail_hidden_for_overlay:
+            root = self._trail_root(stage)
+            if root.IsValid():
+                UsdGeom.Imageable(root).MakeVisible()
+            self._trail_hidden_for_overlay = False
+        if self._overlay_track is not None:
+            self._overlay_track.clear()
 
         # Iterate over all entity trail buffers and update/render them
         for eid, trail_state in self._entities_trail_buffers.items():
@@ -2542,6 +2547,87 @@ class CreateSetupExtension(omni.ext.IExt):
         t1 = time.perf_counter()
         self._last_trail_update_ms = (t1 - t0) * 1000.0
 
+    def _trail_root(self, stage: Usd.Stage) -> Usd.Prim:
+        """The trail root, typed as an Xform where it exists: the curves create it untyped, and
+        visibility authored on an untyped prim does not inherit to its children."""
+        root = stage.GetPrimAtPath(self._trail_prim_path)
+        if root.IsValid() and not root.GetTypeName():
+            root = UsdGeom.Xform.Define(stage, self._trail_prim_path).GetPrim()
+        return root
+
+    def _animal_reach_cm(self, stage: Usd.Stage, eid: int) -> float:
+        """Scene cm from the animal model's tag point to the farther end of its longest axis
+        (0 until its geometry loads). The overlay leaves this much line off before the
+        animal, so it does not cross the body."""
+        reach = self._animal_reaches_cm.get(eid)
+        if reach:
+            return reach
+        prim = stage.GetPrimAtPath(f"/World/Animal_{eid}" if eid > 0 else "/World/Animal")
+        if not prim.IsValid():
+            return 0.0
+        # In model units, the frame of the tag translate op (ASSET_TAG_POINTS)
+        rng = (
+            UsdGeom.BBoxCache(
+                Usd.TimeCode.Default(), [UsdGeom.Tokens.default_, UsdGeom.Tokens.render]
+            )
+            .ComputeUntransformedBound(prim)
+            .ComputeAlignedRange()
+        )
+        if rng.IsEmpty():
+            return 0.0
+        tag, scale = rng.GetMidpoint(), 1.0
+        for op in UsdGeom.Xformable(prim).GetOrderedXformOps():
+            if op.GetOpName() == "xformOp:translate:tag":
+                tag = -Gf.Vec3d(op.Get())
+            elif op.GetOpType() == UsdGeom.XformOp.TypeScale and op.GetOpName() == "xformOp:scale":
+                scale = float(op.Get()[0])
+        size, lo, hi = rng.GetSize(), rng.GetMin(), rng.GetMax()
+        i = max(range(3), key=lambda k: size[k])
+        reach = float(max(tag[i] - lo[i], hi[i] - tag[i]) * scale)
+        self._animal_reaches_cm[eid] = reach
+        return reach
+
+    def _update_trail_overlay(self, stage: Usd.Stage, cutoff: float | None) -> None:
+        """Draws every animal's trail, up to the animal as drawn, as the overlay track, with
+        the USD tubes hidden (their state is left as it is, for when the overlay goes off)."""
+        root = self._trail_root(stage)
+        if (
+            root.IsValid()
+            and UsdGeom.Imageable(root).ComputeVisibility() != UsdGeom.Tokens.invisible
+        ):
+            UsdGeom.Imageable(root).MakeInvisible()
+        self._trail_hidden_for_overlay = True
+        if self._overlay_track is None:
+            self._overlay_track = overlay_track.OverlayTrack(view_scale.odba_colors)
+        animals: dict[int, overlay_track.AnimalTrail] = {}
+        for eid, trail_state in self._entities_trail_buffers.items():
+            active = self._trail_arrays(trail_state)
+            segments = list(trail_state.get("baked_arrays", {}).values())
+            if cutoff is not None:
+                center: float | None = cutoff
+            else:
+                # Live: the animal as drawn, interpolated at the playhead
+                last = (
+                    float(active[0][-1])
+                    if len(active[0])
+                    else float(segments[-1][0][-1])
+                    if segments
+                    else None
+                )
+                ph = self._live_playhead
+                center = ph if ph is not None and last is not None and ph > last else last
+            if center is None:
+                continue
+            tip = None
+            pose = None if self._safe_mode else self._history_pose(eid, float(center))
+            if pose is not None:
+                phys = pose["phys"]
+                tip = np.array((phys["py"] * 100.0, -phys["d"] * 100.0, -phys["px"] * 100.0))
+            animals[eid] = overlay_track.AnimalTrail(
+                segments, active, cutoff, float(center), tip, self._animal_reach_cm(stage, eid)
+            )
+        self._overlay_track.update(animals, self._vexag)
+
     def _clip_baked_segments(
         self, stage: Usd.Stage, trail_state: dict, cutoff: float | None
     ) -> None:
@@ -2549,9 +2635,11 @@ class CreateSetupExtension(omni.ext.IExt):
 
         Segments that end before it stay as baked, those that start after it are hidden, and
         the one it falls in is re-rendered up to it. Only changes are written, so a replay
-        that moves forward re-renders one segment per frame.
+        that moves forward re-renders one segment per frame. Shown segments marked stale
+        (``_rerender_baked_trails``) are re-rendered a few per frame, newest first.
         """
         shown = trail_state.setdefault("clip", {})  # path -> (visible, rendered cutoff or None)
+        stale: list[tuple[str, list]] = []
         for path, samples in trail_state.get("baked", {}).items():
             if cutoff is None or samples[-1][0] <= cutoff:
                 visible, cut = True, None
@@ -2568,15 +2656,46 @@ class CreateSetupExtension(omni.ext.IExt):
                     UsdGeom.Imageable(prim).MakeVisible()
                 else:
                     UsdGeom.Imageable(prim).MakeInvisible()
+            if visible and cut is None and was_cut == STALE_CURVE:
+                # Out of date (a width change): re-rendered below, a few per frame
+                stale.append((path, samples))
+                shown[path] = (True, STALE_CURVE)
+                continue
             if visible and cut != was_cut:
-                part = (
-                    samples
-                    if cut is None
-                    else samples[: bisect_right(samples, cut, key=lambda p: p[0])]
-                )
-                if len(part) >= 2:
-                    self._render_curve(stage, path, part, trail_state["hue"])
+                self._render_baked(stage, trail_state, path, samples, cut)
             shown[path] = (visible, cut if visible else was_cut)
+        # Newest first: the camera is most often near the animal
+        t0 = time.perf_counter()
+        for path, samples in reversed(stale):
+            self._render_baked(stage, trail_state, path, samples)
+            shown[path] = (True, None)
+            if time.perf_counter() - t0 > STALE_RENDER_BUDGET_S:
+                break
+
+    def _render_baked(
+        self,
+        stage: Usd.Stage,
+        trail_state: dict,
+        path: str,
+        samples: list,
+        cutoff: float | None = None,
+    ) -> None:
+        """Re-renders one baked segment, up to ``cutoff`` (record time; None: all of it),
+        from its kept arrays (from its samples if it has none)."""
+        arrays = trail_state.get("baked_arrays", {}).get(path)
+        if arrays is None:
+            part = (
+                samples
+                if cutoff is None
+                else samples[: bisect_right(samples, cutoff, key=lambda p: p[0])]
+            )
+            if len(part) >= 2:
+                self._render_curve(stage, path, part, trail_state["hue"])
+            return
+        ts, pos, odba = arrays
+        n = len(ts) if cutoff is None else int(np.searchsorted(ts, cutoff, side="right"))
+        if n >= 2:
+            self._render_curve_arrays(stage, path, ts[:n], pos[:n], odba[:n])
 
     def _trail_arrays(self, trail_state: dict) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Times, positions and ODBA of the active trail buffer, as cached NumPy views."""
@@ -2652,16 +2771,19 @@ class CreateSetupExtension(omni.ext.IExt):
             return
         self._curve_written[path] = digest
 
-        curves.GetCurveVertexCountsAttr().Set(Vt.IntArray([len(pos)]))
-        curves.GetPointsAttr().Set(Vt.Vec3fArray.FromNumpy(pos))
-
-        primvar_api = UsdGeom.PrimvarsAPI(curves.GetPrim())
-        if curves.GetPrim().HasAttribute("primvars:displayColor:indices"):
-            curves.GetPrim().RemoveProperty("primvars:displayColor:indices")
-
+        prim = curves.GetPrim()
+        if prim.HasAttribute("primvars:displayColor:indices"):
+            prim.RemoveProperty("primvars:displayColor:indices")
+        primvar_api = UsdGeom.PrimvarsAPI(prim)
         color_primvar = primvar_api.CreatePrimvar("displayColor", Sdf.ValueTypeNames.Color3fArray)
         color_primvar.SetInterpolation(UsdGeom.Tokens.vertex)
-        color_primvar.Set(Vt.Vec3fArray.FromNumpy(rgb))
+
+        # One change notice for the three values instead of one each: every notice is
+        # synced to the renderer on its own
+        with Sdf.ChangeBlock():
+            curves.GetCurveVertexCountsAttr().Set(Vt.IntArray([len(pos)]))
+            curves.GetPointsAttr().Set(Vt.Vec3fArray.FromNumpy(pos))
+            color_primvar.Set(Vt.Vec3fArray.FromNumpy(rgb))
 
     def set_trail_width(self, width_cm: float, auto: bool = False) -> int:
         """Sets the width of every trail curve, existing and new; returns how many changed.
@@ -2682,8 +2804,9 @@ class CreateSetupExtension(omni.ext.IExt):
             if prim.IsA(UsdGeom.BasisCurves):
                 UsdGeom.BasisCurves(prim).GetWidthsAttr().Set(Vt.FloatArray([self._trail_width_cm]))
                 changed += 1
-        # Baked segments are re-rendered so their averaging matches the new width
-        self._rerender_baked_trails(stage)
+        # Baked segments are re-rendered so their averaging matches the new width, a few
+        # per frame (they keep their old averaging, at the new width, until then)
+        self._rerender_baked_trails(stage, spread=True)
         return changed
 
     def set_trail_width_auto(self, enabled: bool) -> None:
@@ -2802,16 +2925,26 @@ class CreateSetupExtension(omni.ext.IExt):
             if op.Get() != scale:
                 op.Set(scale)
 
-    def _rerender_baked_trails(self, stage: Usd.Stage) -> None:
+    def _rerender_baked_trails(self, stage: Usd.Stage, spread: bool = False) -> None:
         """Re-renders baked trail segments from their true samples (active ones re-render
-        every frame anyway)."""
+        every frame anyway). With ``spread`` every segment is only marked stale, and
+        ``_clip_baked_segments`` re-renders the shown ones a few per frame."""
         for trail_state in self._entities_trail_buffers.values():
+            shown = trail_state.setdefault("clip", {})
             for path, buffer in trail_state.get("baked", {}).items():
-                self._render_curve(stage, path, buffer, trail_state["hue"])
-            # Rendered in full now; a replay re-clips them on the next frame
-            shown = trail_state.get("clip", {})
-            for path in shown:
-                shown[path] = (shown[path][0], None)
+                visible, _ = shown.get(path, (True, None))
+                if spread:
+                    shown[path] = (visible, STALE_CURVE)
+                    continue
+                if not visible:
+                    # Hidden (after the replay time, or drawn by the overlay track): marked
+                    # stale and re-rendered when next shown. Re-rendering all 789 segments
+                    # of a 44 h record held a frame for about 27 s.
+                    shown[path] = (False, STALE_CURVE)
+                    continue
+                self._render_baked(stage, trail_state, path, buffer)
+                # Rendered in full now; a replay re-clips it on the next frame
+                shown[path] = (True, None)
 
     def _bake_trail_segment(self, stage: Usd.Stage, eid: int, trail_state: dict) -> None:
         """Bakes the current trail buffer into a static USD prim and clears the buffer."""
@@ -2821,10 +2954,14 @@ class CreateSetupExtension(omni.ext.IExt):
         carb.log_info(f"[whoimpg.biologger] Baking trail segment for EID {eid} to {path}")
 
         # Render the final static segment from the active trail's cached arrays
-        self._render_curve_arrays(stage, path, *self._trail_arrays(trail_state))
+        ts, pos, odba = self._trail_arrays(trail_state)
+        self._render_curve_arrays(stage, path, ts, pos, odba)
 
-        # Keep the raw samples so a trail width change can re-render the segment
+        # Keep the raw samples so a trail width change can re-render the segment, and copies
+        # of their arrays to re-render from: reading 5,000 Gf.Vec3f positions back into an
+        # array took about 40 ms per segment (about 40 bytes per sample kept)
         trail_state.setdefault("baked", {})[path] = trail_state["buffer"]
+        trail_state.setdefault("baked_arrays", {})[path] = (ts.copy(), pos.copy(), odba.copy())
 
         # Increment counter and clear buffer for next segment
         trail_state["segment_count"] += 1
@@ -3607,6 +3744,7 @@ class CreateSetupExtension(omni.ext.IExt):
 
         # Biologger Specific Defaults
         self._settings.set_default("/exts/whoimpg.biologger.subscriber/enableBathymetry", False)
+        self._settings.set_default(TRAIL_OVERLAY_SETTING, True)
 
         # omni.kit.property.tagging
         self._settings.set_default(
@@ -4090,6 +4228,10 @@ class CreateSetupExtension(omni.ext.IExt):
         if self._hud is not None:
             self._hud.destroy()  # dropping the reference alone leaves the column drawn
         self._hud = None
+        overlay = getattr(self, "_overlay_track", None)
+        if overlay is not None:
+            overlay.destroy()
+        self._overlay_track = None
         self._update_sub = None  # Release subscription
 
         self._sub_fabric_delegate_changed = None

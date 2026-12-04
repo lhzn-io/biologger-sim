@@ -28,6 +28,9 @@ from typing import Any
 import carb
 import omni.ui as ui
 
+from .overlay_track import FRAME_NAME as OVERLAY_FRAME_NAME
+from .timeline_strip import TimelineStrip
+
 PANEL_WIDTH = 340
 PANEL_LEFT = 16
 PANEL_TOP = 16
@@ -152,6 +155,7 @@ class BiologgerHUD:
         self._frame_times: collections.deque[float] = collections.deque(maxlen=240)
         self._fps_t = 0.0
         self.mode_button = ButtonProxy(self, "mode")
+        self.strip = TimelineStrip(ext)
         self._attach()
 
     # frame --------------------------------------------------------------------------
@@ -168,6 +172,10 @@ class BiologgerHUD:
             from omni.kit.viewport.utility import get_active_viewport_window
 
             win = get_active_viewport_window()
+            if win is not None:
+                # Frames draw in creation order: the trail overlay's first, so it draws
+                # beneath the HUD (overlay_track fills the same frame later)
+                win.get_frame(OVERLAY_FRAME_NAME)
             self._frame = win.get_frame(self._frame_name) if win is not None else None
         except Exception as e:
             carb.log_warn(f"[whoimpg.biologger] HUD overlay unavailable: {e}")
@@ -181,6 +189,7 @@ class BiologgerHUD:
             self._frame.rebuild()
 
     def destroy(self) -> None:
+        self.strip.destroy()
         if self._frame is not None:
             self._frame.set_build_fn(lambda: None)  # a later rebuild must not call into us
             self._frame.clear()
@@ -280,6 +289,7 @@ class BiologgerHUD:
         self._check(ext._follow_mode_checkbox, "Follow animal (K)")
         self._check(ext._trail_checkbox, "Show trail")
         self._check(ext._trail_auto_checkbox, "Auto trail width (free camera)")
+        self._check(ext._trail_overlay_checkbox, "Trail as overlay")
         self._check(ext._uncertainty_checkbox, "Position uncertainty band")
         with ui.HStack(height=22, spacing=6):
             self._label("exag")
@@ -352,8 +362,12 @@ class BiologgerHUD:
 
     def tick(self) -> None:
         """Once per frame: attach if needed, and the frame rate in the header (over at least
-        the last 10 frames and 1 s, refreshed twice a second)."""
+        the last 10 frames and 1 s, refreshed twice a second), and the timeline strip."""
         self._attach()
+        try:
+            self.strip.tick(self.visible)
+        except Exception as e:
+            carb.log_warn(f"[whoimpg.biologger] Timeline strip update failed: {e}")
         now = time.perf_counter()
         ft = self._frame_times
         ft.append(now)

@@ -38,6 +38,7 @@ repository = "https://github.com/NVIDIA-Omniverse/kit-app-template"  # URL of th
 "omni.kit.window.title" = {}
 "omni.kit.viewport.window" = {}
 "omni.ui" = {}
+"omni.ui.scene" = {}  # Trail overlay (overlay_track.py)
 "omni.usd" = {}
 "lhzn.vantagekit" = {}  # Camera rig and camera input (lhzn-io/vantagekit, kit/exts)
 

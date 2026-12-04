@@ -251,8 +251,14 @@ def register(ext: CreateSetupExtension) -> Any:
         frame_ms = {k: round(v, 1) for k, v in ext._frame_ms_max.items()}
         ext._frame_ms_max.clear()
         controls = getattr(ext, "_controls", None)
+        overlay = getattr(ext, "_overlay_track", None)
         return {
             "frame_ms_max": frame_ms,
+            # Trail overlay (look/trailOverlay): vertices drawn, last rebuild, trim
+            "overlay_vertices": overlay.vertex_count if overlay is not None else 0,
+            "overlay_build_ms": round(overlay.last_build_ms, 1) if overlay is not None else 0.0,
+            "overlay_detail": overlay.detail if overlay is not None else False,
+            "overlay_trim_cm": round(overlay.trim_cm, 1) if overlay is not None else 0.0,
             "active_eid": ext._active_eid,
             "active_path": active_path(),
             "follow_mode": ext._follow_mode_enabled,

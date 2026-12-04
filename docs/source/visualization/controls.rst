@@ -49,15 +49,40 @@ take clicks.
    * - STREAM
      - Connection, sample rate, and LIVE or REPLAY.
    * - CONTROLS
-     - Collapsed at first. VIEW (follow animal, trail, automatic trail width, uncertainty
-       band, vertical exaggeration), SCENE (seafloor detail texture, DEM tiles), PLAYBACK
-       (live or timeline mode, the Timeline window, clear tracks, reset scene), and a
+     - Collapsed at first. VIEW (follow animal, trail, automatic trail width, trail as
+       overlay, uncertainty band, vertical exaggeration), SCENE (seafloor detail texture,
+       DEM tiles), PLAYBACK (live or timeline mode, the Timeline window, clear tracks, reset
+       scene), and a
        collapsed ADVANCED section (ZMQ address, model alignment offsets, safe mode, debug
        vectors).
 
 The Biologger HUD item in the Window menu shows and hides the HUD. The viewport's own
 toolbar and its stats overlay are hidden at startup (the HUD header shows the frame rate).
 Kit's ``F7`` brings them back.
+
+Timeline Strip
+--------------
+
+A strip along the bottom of the viewport plots the whole record received so far, like the
+studio strip in biologger-portal. Each series is a band per pixel column, from the lowest to
+the highest value in that column, so dives and bursts of effort show at any record length.
+Depth is drawn downward, like a dive profile. The strip shows and hides with the HUD.
+
+*  **Scrub**: click or drag on the plot. The viewer switches to timeline mode and shows that
+   moment at once. The strip sets the viewer's replay time, not Kit's timeline, which
+   re-syncs the stage on every move (about 2.4 s with the 30 m DEM).
+*  **Play** and the speed button (1x, 10x, 60x, 600x) replay from the playhead.
+*  **Series**: the colored buttons show or hide depth, ODBA, speed (over 1 s), pitch and
+   roll, each on its own vertical scale.
+*  The readout beside them gives the playhead's time and the shown series' values there.
+
+In timeline mode the HUD's readouts are those of the sample at the replay time. Speeds are
+then measured over the preceding second of track, as the strip's speed series is, and VeDBA
+shows ``--`` (the viewer does not keep it per sample).
+
+To scrub a whole record, send it first: ``python -m biologger_sim --config ... --uncork``
+streams it as fast as the viewer can take it (4 million samples in about 6 minutes, with
+the viewer busy meanwhile). Agent API requests made while it loads can time out.
 
 Any Mode
 --------
@@ -186,6 +211,27 @@ is checked again.
 The trail averages position and ODBA over each tube width of track. A wide overview trail
 therefore shows the mean path and mean effort; detail finer than the tube needs a closer
 view.
+
+Trail as Overlay
+----------------
+
+**Trail as overlay** in the HUD's VIEW section (checked by default) draws each trail as a
+2-pixel screen-space line instead of tubes, up to the animal, and hides the tubes. The
+line has one point per 25 s of track, at the mean position and colored by the mean ODBA
+over those 25 s. Where 25 s of track spans 6 pixels or more at the animal, a stretch of
+15 minutes either side of the animal is drawn at one point per 2 s (the tube's own
+averaging), joined by a Catmull-Rom spline as the tube is; it returns to 25 s points below
+4 pixels. The line is not depth-tested (terrain does not hide it) and does not appear in
+``/agent/capture`` images.
+
+So that it does not cross the animal, the line stops short of the animal's tag point by
+the model's reach from the tag point to its far end (2.2 m for the swordfish). While the
+animal moves, the line stops a further 0.25 s of its on-screen motion short, since the
+renderer shows the animal a few frames after the line is drawn.
+
+Unchecking the box shows the tubes again. The box mirrors the setting
+``/exts/whoimpg.biologger.subscriber/look/trailOverlay``, which ``POST /agent/settings``
+can also set.
 
 Vertical Exaggeration
 ---------------------

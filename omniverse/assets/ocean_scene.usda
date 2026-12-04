@@ -52,6 +52,11 @@ def Xform "World"
         color3f inputs:color = (0.2, 0.5, 1.0)
         float inputs:exposure = 0
         float inputs:intensity = 1000
+        # A real (uniform white) texture: without one, RTX generates a placeholder
+        # (./textures/color_0C0C0C.exr) that Kit's texture loader sometimes fails to build
+        # at startup. The viewer binds its sky model here once the scene look is applied.
+        asset inputs:texture:file = @./textures/dome_white.png@
+        token inputs:texture:format = "latlong"
     }
 
     def DistantLight "KeyLight"

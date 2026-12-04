@@ -145,6 +145,8 @@ omniverse-logs/
 *.png
 # Except the documentation figures
 !docs/source/figures/*.png
+# and the scene's 119-byte placeholder dome texture
+!omniverse/assets/textures/dome_white.png
 *.jpg
 # Except the documentation screenshots (small JPEGs shown in the README and docs)
 !docs/source/_static/screenshots/*.jpg
