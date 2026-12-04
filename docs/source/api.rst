@@ -87,3 +87,6 @@ I/O & Streams
    :members:
    :undoc-members:
    :show-inheritance:
+
+.. automodule:: biologger_sim.io.current_field
+   :members: add_current_field, build_field, write_field, forcingkit_fetch

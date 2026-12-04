@@ -368,6 +368,99 @@ step:
    forcing store. ``config.yaml`` and ``environment.txt`` sit beside ``track.json``. When the
    simulator's working tree had uncommitted changes, ``code.patch`` sits there too.
 
+``current_field``
+   Present when the bundle carries the ocean model's own current around the track (below), as
+   ``{file, schema}``.
+
+The current field around the track
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The current columns hold the model current at the animal only, sampled from forcingkit's z-v3
+store, which regrids the model to a 0.002 deg lat/lon grid and fixed depths. To draw streamlines
+that cross the track, a viewer needs the field beside the track too, on the model's own cells.
+:mod:`biologger_sim.io.current_field` adds it to a written bundle as ``current_field/`` (schema
+``current-field-v1``), from forcingkit's volume store: NECOFS FVCOM element velocities on the
+model's triangles and sigma layers, as the model wrote them.
+
+.. code-block:: bash
+
+   python -m biologger_sim.io.current_field <bundle_dir> ... --forcingkit-url <url> [--radius-m 3000]
+
+It needs ``forcingkit-client`` 0.3 or later (the ``currents`` extra). For each model hour the
+track spans, it keeps two things:
+
+- The elements whose centroid lies within the radius (3 km by default) of a track position in
+  the half hour either side of that hour, together with the elements that share a node with
+  them. Offshore cells can be several kilometers across, so this ring lets a line cross a cell
+  or two beyond the nearest ones.
+- The sigma layers that bracket the animal's depth range in that half hour, so that a viewer can
+  interpolate linearly in depth to the animal.
+
+It makes one volume request per UTC day. Only NECOFS has a volume store, so a bundle whose
+correction used DOPPIO or HYCOM, or failed, is left unchanged.
+
+``current_field/`` holds three kinds of file. All are little-endian, and every block starts on a
+multiple of 4 bytes:
+
+``field.json``
+   The model and its credit, the layer count K, and one record per hour: ``t`` (Unix seconds),
+   the day ``file``, the byte ``offset``, the counts of ``elements`` and ``nodes``, and the first
+   and last layer kept (``k0``, ``k1``; zero-based, surface first). It also lists each file's
+   size and SHA-256.
+``mesh.bin``
+   Node east, node north (m from the bundle origin) and water depth ``h`` (m, positive down),
+   then sigma at the layer centers (node-major, N x K). All of these are Float32. Then the
+   triangles, as Uint32 node indices.
+``YYYYMMDD.bin``
+   One block per hour, holding:
+
+   - the hour's element indices (Uint32);
+   - the unique nodes of those elements in ascending order (Uint32);
+   - ``u`` and ``v`` (Int16 mm/s, element-major, layers ``k0`` to ``k1``);
+   - ``zeta`` at those nodes (Int16 mm, positive up);
+   - padding to 4 bytes.
+
+   -32768 marks a missing value.
+
+The elevation of a layer center at a node is ``siglay * (h + zeta) + zeta``, in m, positive
+up. An animal at depth d sits at elevation -d.
+
+The field and the current columns come from the same model hours. They differ only in how each
+reaches the animal's position and depth. To measure the difference, the field was sampled at the
+animal and compared with the applied current. The sampling averages element values to nodes,
+interpolates barycentrically in the triangle, linearly in depth between layer centers, and
+linearly between hours. Vector differences (cm/s):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 14 14 14 14
+
+   * - Track (``fix_pinned``, NECOFS)
+     - 0 to 25 m, median
+     - 0 to 25 m, 95th pct.
+     - Below 300 m, median
+     - Below 300 m, 95th pct.
+   * - RED001 (1,058 samples)
+     - 3.4
+     - 11.9
+     - 0.4
+     - 2.6
+   * - WHOI.001_20250827 (5,160 samples)
+     - 2.4
+     - 11.8
+     - 0.3
+     - 0.9
+
+Below 100 m the two agree to within about 1 cm/s at the median. In the top 100 m they differ by
+2 to 5 cm/s at the median, and at the 95th percentile by up to 18 cm/s (RED001, 25 to 100 m),
+against median applied currents of 7 and 28 cm/s. Two causes were ruled out:
+
+- Shifting the field by 30 or 60 minutes makes the agreement worse.
+- Limiting the comparison to stretches where the depth changed less than 5 m in two minutes
+  leaves it unchanged.
+
+The near-surface difference is not yet explained.
+
 Comparing reconstructions
 -------------------------
 
