@@ -204,3 +204,62 @@ def test_add_records_the_field_in_track_json(
     }
     for f in meta["files"]:
         assert (tmp_path / "current_field" / f["file"]).stat().st_size == f["bytes"]
+
+
+class _Attrs(dict):  # type: ignore[type-arg]
+    """A fake volume response with dataset attributes, as xarray gives them."""
+
+    def __init__(self, data: dict[str, Any], attrs: dict[str, Any]) -> None:
+        super().__init__(data)
+        self.attrs = attrs
+
+
+def test_the_field_names_its_upstream_products_and_retrieval_times(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    t, north, east, depth = track(hours=1.0)
+    cols = {"t": t - T0, "north_m": north, "east_m": east, "depth_m": depth}
+    monkeypatch.setattr(current_field, "read_bundle", lambda d: (bundle_meta("necofs"), cols))
+
+    def fetch(bbox: list[float], start: float, hours: int) -> dict[str, Any]:
+        attrs = {
+            "upstream_products": ["necofs_history", "necofs_gom7_archive"],
+            "upstream_retrieved_utc": ["2026-12-07T14:29:24+00:00", "2026-12-07T14:31:02+00:00"],
+        }
+        return _Attrs(volume(bbox, start, hours), attrs)
+
+    meta = add_current_field(tmp_path, fetch, 1000.0)
+    assert meta is not None
+    assert meta["model"]["product"] == ["necofs_history", "necofs_gom7_archive"]
+    assert meta["model"]["retrieved_utc"] == [
+        "2026-12-07T14:29:24+00:00",
+        "2026-12-07T14:31:02+00:00",
+    ]
+    # Older stores carry neither: the model keeps only its name and credit.
+    plain = add_current_field(tmp_path, volume, 1000.0)
+    assert plain is not None and set(plain["model"]) == {"source", "label", "credit"}
+
+
+def test_upstream_merges_responses_and_reads_json_strings() -> None:
+    merged = current_field._upstream(
+        [
+            {
+                "upstream_products": '["necofs_history"]',
+                "upstream_retrieved_utc": (
+                    '["2026-12-01T00:00:00+00:00", "2026-12-02T00:00:00+00:00"]'
+                ),
+            },
+            {
+                "upstream_products": "necofs_gom7_archive",
+                "upstream_retrieved_utc": [
+                    "2026-11-30T00:00:00+00:00",
+                    "2026-12-01T00:00:00+00:00",
+                ],
+            },
+            {},
+        ]
+    )
+    assert merged == {
+        "product": ["necofs_history", "necofs_gom7_archive"],
+        "retrieved_utc": ["2026-11-30T00:00:00+00:00", "2026-12-02T00:00:00+00:00"],
+    }

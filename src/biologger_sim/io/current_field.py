@@ -116,6 +116,8 @@ class _Mesh:
     node_xy: dict[int, tuple[float, float, float]] = field(default_factory=dict)
     node_sig: dict[int, NDArray[np.float32]] = field(default_factory=dict)
     tri: dict[int, tuple[int, int, int]] = field(default_factory=dict)
+    # Each volume response's attributes, for its upstream provenance (``_upstream``).
+    upstream: list[dict[str, Any]] = field(default_factory=list)
 
     def add(self, ds: Mapping[str, Any], east: NDArray[Any], north: NDArray[Any]) -> None:
         node_id = _arr(ds, "node_id").astype(np.int64)
@@ -143,6 +145,40 @@ def _ne(
         * math.cos(math.radians(lat0))
     )
     return north, east
+
+
+def _strings(v: Any) -> list[str]:
+    """An attribute as a list of strings: a JSON list, a plain string, or a sequence."""
+    if v is None:
+        return []
+    if isinstance(v, str):
+        try:
+            v = json.loads(v)
+        except ValueError:
+            return [v]
+        if isinstance(v, str):
+            return [v]
+    return [str(x) for x in np.atleast_1d(np.asarray(v, dtype=object)).ravel()]
+
+
+def _upstream(attrs: list[dict[str, Any]]) -> dict[str, Any]:
+    """The upstream products, in order of use, and the first and last retrieval time (ISO 8601
+    UTC) across the volume responses, from forcingkit's ``upstream_products`` and
+    ``upstream_retrieved_utc``; empty when no response carries them (stores built before
+    forcingkit recorded them)."""
+    products: list[str] = []
+    times: list[str] = []
+    for a in attrs:
+        for prod in _strings(a.get("upstream_products")):
+            if prod not in products:
+                products.append(prod)
+        times += _strings(a.get("upstream_retrieved_utc"))
+    out: dict[str, Any] = {}
+    if products:
+        out["product"] = products
+    if times:
+        out["retrieved_utc"] = [min(times), max(times)]
+    return out
 
 
 def _bbox(
@@ -247,6 +283,7 @@ def build_field(
         count = round((day_seeds[-1][0] - start) / HOUR_S) + 1
         logger.info(f"current field: {_day(start)}, {count} h over {bbox}")
         ds = fetch(bbox, start, count)
+        mesh.upstream.append(dict(getattr(ds, "attrs", None) or {}))
         times = _unix(_arr(ds, "time"))
         node_n, node_e = _ne(_arr(ds, "node_lat"), _arr(ds, "node_lon"), lat0, lon0)
         elem_n, elem_e = _ne(_arr(ds, "latc"), _arr(ds, "lonc"), lat0, lon0)
@@ -328,7 +365,7 @@ def write_field(
 
     meta: dict[str, Any] = {
         "schema": SCHEMA,
-        "model": MODELS[model],
+        "model": {**MODELS[model], **_upstream(mesh.upstream)},
         "store_schema": STORE_SCHEMA,
         "radius_m": radius_m,
         "window_s": WINDOW_S,
