@@ -91,13 +91,13 @@ Configuration Instructions
 1. Prepare the Simulation (WSL)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Activate the environment, install the package, and check that the simulation runs:
+Build the environment with uv, activate it, and check that the simulation runs:
 
 .. code-block:: bash
 
-    # In WSL Terminal
-    micromamba activate biologger-sim
-    pip install -e .
+    # In WSL Terminal, from the biologger-sim checkout
+    uv sync --all-extras
+    source .venv/bin/activate
 
     # Verify you can run the help command
     python -m biologger_sim --help

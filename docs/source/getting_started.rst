@@ -8,13 +8,18 @@ Installation
 From Source (Recommended)
 -------------------------
 
+The project is managed with `uv <https://docs.astral.sh/uv/>`_. ``uv sync`` builds
+``.venv`` on Python 3.12 (``.python-version``) from the committed ``uv.lock``.
+``--all-extras`` adds the development tools, the documentation build, the ``warp-lang``
+GPU backend, the ``forcingkit-client`` ocean-current correction (Python 3.11 or newer)
+and, on macOS only, ``mlx``. Plain ``uv sync`` installs the runtime dependencies alone.
+
 .. code-block:: bash
 
    git clone https://github.com/lhzn-io/biologger-sim.git
    cd biologger-sim
-   micromamba env create -f environment.yml
-   micromamba activate biologger-sim
-   pip install -e .
+   uv sync --all-extras
+   source .venv/bin/activate
 
 Basic Usage
 ===========

@@ -66,8 +66,7 @@ logs/
 
 .ipynb_checkpoints
 
-# pyenv
-.python-version
+# pyenv (.python-version is committed: uv reads it to pick Python 3.12)
 
 # mypy
 .mypy_cache/

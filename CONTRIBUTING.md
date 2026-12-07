@@ -13,25 +13,21 @@ Thank you for your interest in contributing to the Biologger Sim project! This d
 
 2. **Set up the Environment**:
 
-   **Option A: Standard Python (Recommended)**
+   The project uses [uv](https://docs.astral.sh/uv/). `uv sync` builds `.venv` on
+   Python 3.12 (`.python-version`) from the committed `uv.lock`; `--all-extras` adds the
+   development tools, the documentation build, `warp-lang`, `forcingkit-client` and, on
+   macOS only, `mlx`.
 
    ```bash
-   python3 -m venv .venv
+   uv sync --all-extras
    source .venv/bin/activate
-   pip install -e ".[dev]"
    pre-commit install
    ```
 
-   **Option B: Micromamba**
+   After changing dependencies in `pyproject.toml`, run `uv lock` and commit `uv.lock`
+   with the change.
 
-   ```bash
-   micromamba env create -f environment.yml
-   micromamba activate biologger-sim
-   pip install -e .
-   pre-commit install
-   ```
-
-4. **Install Pre-commit Hooks**:
+3. **Install Pre-commit Hooks**:
 
    We use `pre-commit` to enforce code quality standards automatically:
 

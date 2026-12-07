@@ -26,31 +26,18 @@ It integrates with **NVIDIA Omniverse** via ZeroMQ for high-fidelity visualizati
 
 ## Installation
 
-### Standard Python (Recommended)
+The project is managed with [uv](https://docs.astral.sh/uv/):
 
 ```bash
-# Create virtual environment
-python3 -m venv .venv
-source .venv/bin/activate  # On Windows: .venv\Scripts\activate
-
-# Install package
-pip install -e ".[dev]"
+uv sync --all-extras
+source .venv/bin/activate
 ```
 
-### via Micromamba (Alternative)
-
-```bash
-# Create environment (if not exists)
-micromamba env create -f environment.yml
-micromamba activate biologger-sim
-
-# Install package
-pip install -e .
-```
-
-The environment is Python 3.12, so it also takes the optional ocean-current correction
-(`forcingkit-client`, Python 3.11 or newer): install the client, then
-`pip install -e ".[currents]"`.
+`uv sync` builds `.venv` on Python 3.12 (`.python-version`) from the committed `uv.lock`.
+`--all-extras` adds the development tools, the documentation build, the `warp-lang` GPU
+backend, the ocean-current correction (`forcingkit-client`, Python 3.11 or newer) and, on
+macOS only, `mlx`; plain `uv sync` installs the runtime dependencies alone. Without uv,
+`pip install -e ".[dev]"` in a Python 3.10+ virtual environment still works (CI does this).
 
 ## Usage
 

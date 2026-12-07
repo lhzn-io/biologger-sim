@@ -49,9 +49,8 @@ Quick Start
    # Install from source
    git clone https://github.com/lhzn-io/biologger-sim.git
    cd biologger-sim
-   micromamba env create -f environment.yml
-   micromamba activate biologger-sim
-   pip install -e .
+   uv sync --all-extras
+   source .venv/bin/activate
 
    # Run simulation (streaming mode)
    python -m biologger_sim --config config/Swordfish-RED001_20220812_19A0564-causal.yaml
