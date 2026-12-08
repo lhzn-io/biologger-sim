@@ -19,7 +19,7 @@ A **step** is ``{"step", "method", "version", "status", "params"}``:
 - ``params`` is free-form JSON: whatever that method needs to be understood and compared.
 
 A **metric** is ``{"name", "value", "unit", "by"}``, where ``by`` names what computed it
-(``export-track`` here; the hub adds seafloor metrics). Readers pick metrics by name.
+(``export-track``, or ``score-track`` in ``score.json``). Readers pick metrics by name.
 """
 
 from __future__ import annotations

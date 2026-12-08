@@ -990,6 +990,39 @@ def main() -> None:
     convert_parser.add_argument("input", type=Path, help="Input CSV file")
     convert_parser.add_argument("--output", type=Path, help="Output Feather file")
 
+    # Score-track command
+    score_parser = subparsers.add_parser(
+        "score-track",
+        help="Score track bundles against their fixes, a speed bound and the seafloor",
+        description=(
+            "Writes score.json into each bundle and prints a table: fix misses, the share "
+            "outside the space-time prism and the speed the track needs, implied speed over "
+            "ground, and with --dem the share of samples below the seafloor."
+        ),
+    )
+    score_parser.add_argument("bundles", type=Path, nargs="+", help="Track bundle directories")
+    score_parser.add_argument(
+        "--dem",
+        type=Path,
+        default=None,
+        help="DEM crop directory (meta.json, elevation.bin) covering the tracks",
+    )
+    score_parser.add_argument(
+        "--fixes",
+        type=Path,
+        default=None,
+        help="Further fixes: CSV with time_utc, lat, lon, source and optional error_m (m)",
+    )
+    score_parser.add_argument(
+        "--v-max",
+        type=float,
+        default=None,
+        help="Speed bound in m/s (default: the bundle's v_max_m_s, else the species default)",
+    )
+    score_parser.add_argument(
+        "--no-write", action="store_true", help="Print only; do not write score.json"
+    )
+
     # Detect-mounts command
     detect_parser = subparsers.add_parser(
         "detect-mounts",
@@ -1114,6 +1147,22 @@ def main() -> None:
         except TrackUnavailableError as e:
             logger.error(f"No track exported: {e}")
             sys.exit(2)
+
+    elif args.command == "score-track":
+        from .io.score_track import score_bundle, table
+
+        logging.basicConfig(level=logging.INFO, format="%(message)s")
+        if args.v_max is not None and args.v_max <= 0:
+            parser.error("--v-max must be positive")
+        rows = []
+        for bundle in args.bundles:
+            try:
+                scored = score_bundle(bundle, args.dem, args.fixes, args.v_max, not args.no_write)
+            except (OSError, ValueError, KeyError) as e:
+                logging.getLogger(__name__).error(f"score-track: {bundle}: {e}")
+                sys.exit(1)
+            rows.append((f"{scored['deployment_id']}/{scored['run_id']}", scored))
+        print(table(rows))
 
     elif args.command == "detect-mounts":
         logging.basicConfig(level=logging.INFO, format="%(message)s")
