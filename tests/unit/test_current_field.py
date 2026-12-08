@@ -224,6 +224,8 @@ def test_the_field_names_its_upstream_products_and_retrieval_times(
     def fetch(bbox: list[float], start: float, hours: int) -> dict[str, Any]:
         attrs = {
             "upstream_products": ["necofs_history", "necofs_gom7_archive"],
+            "upstream_collections": ["necofs_history", "NECOFS_GOM"],
+            "upstream_modified_utc": ["2025-08-28T14:09:42+00:00", "2025-12-10T17:43:23+00:00"],
             "upstream_retrieved_utc": ["2026-12-07T14:29:24+00:00", "2026-12-07T14:31:02+00:00"],
         }
         return _Attrs(volume(bbox, start, hours), attrs)
@@ -231,6 +233,11 @@ def test_the_field_names_its_upstream_products_and_retrieval_times(
     meta = add_current_field(tmp_path, fetch, 1000.0)
     assert meta is not None
     assert meta["model"]["product"] == ["necofs_history", "necofs_gom7_archive"]
+    assert meta["model"]["collection"] == ["necofs_history", "NECOFS_GOM"]
+    assert meta["model"]["modified_utc"] == [
+        "2025-08-28T14:09:42+00:00",
+        "2025-12-10T17:43:23+00:00",
+    ]
     assert meta["model"]["retrieved_utc"] == [
         "2026-12-07T14:29:24+00:00",
         "2026-12-07T14:31:02+00:00",
@@ -251,6 +258,10 @@ def test_upstream_merges_responses_and_reads_json_strings() -> None:
             },
             {
                 "upstream_products": "necofs_gom7_archive",
+                "upstream_collections": "NECOFS_GOM",
+                "upstream_modified_utc": (
+                    '["2025-12-10T17:43:23+00:00", "2025-12-10T17:43:23+00:00"]'
+                ),
                 "upstream_retrieved_utc": [
                     "2026-11-30T00:00:00+00:00",
                     "2026-12-01T00:00:00+00:00",
@@ -261,5 +272,7 @@ def test_upstream_merges_responses_and_reads_json_strings() -> None:
     )
     assert merged == {
         "product": ["necofs_history", "necofs_gom7_archive"],
+        "collection": ["NECOFS_GOM"],
+        "modified_utc": ["2025-12-10T17:43:23+00:00", "2025-12-10T17:43:23+00:00"],
         "retrieved_utc": ["2026-11-30T00:00:00+00:00", "2026-12-02T00:00:00+00:00"],
     }

@@ -162,22 +162,24 @@ def _strings(v: Any) -> list[str]:
 
 
 def _upstream(attrs: list[dict[str, Any]]) -> dict[str, Any]:
-    """The upstream products, in order of use, and the first and last retrieval time (ISO 8601
-    UTC) across the volume responses, from forcingkit's ``upstream_products`` and
-    ``upstream_retrieved_utc``; empty when no response carries them (stores built before
-    forcingkit recorded them)."""
-    products: list[str] = []
-    times: list[str] = []
+    """The upstream products and the upstream server's collections, each in order of use, and the
+    first and last time (ISO 8601 UTC) the server wrote the files read and the records were
+    retrieved, across the volume responses, from forcingkit's ``upstream_products``,
+    ``upstream_collections``, ``upstream_modified_utc`` and ``upstream_retrieved_utc``. Each key is
+    left out when no response carries its attribute (stores built before forcingkit recorded it).
+    ``product`` is forcingkit's id (``necofs_seaplan_hindcast``); ``collection`` is the name SMAST's
+    THREDDS catalog gives (``Seaplan_33_Hindcast_v1``)."""
+    lists: dict[str, list[str]] = {"product": [], "collection": []}
+    spans: dict[str, list[str]] = {"modified_utc": [], "retrieved_utc": []}
     for a in attrs:
-        for prod in _strings(a.get("upstream_products")):
-            if prod not in products:
-                products.append(prod)
-        times += _strings(a.get("upstream_retrieved_utc"))
-    out: dict[str, Any] = {}
-    if products:
-        out["product"] = products
-    if times:
-        out["retrieved_utc"] = [min(times), max(times)]
+        for key, name in (("product", "upstream_products"), ("collection", "upstream_collections")):
+            for value in _strings(a.get(name)):
+                if value not in lists[key]:
+                    lists[key].append(value)
+        spans["modified_utc"] += _strings(a.get("upstream_modified_utc"))
+        spans["retrieved_utc"] += _strings(a.get("upstream_retrieved_utc"))
+    out: dict[str, Any] = {k: v for k, v in lists.items() if v}
+    out.update({k: [min(v), max(v)] for k, v in spans.items() if v})
     return out
 
 
