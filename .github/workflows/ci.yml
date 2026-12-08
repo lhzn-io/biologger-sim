@@ -33,5 +33,5 @@ jobs:
           mypy src/ tests/
 
       - name: Run Tests
-        # Only run unit tests to avoid dependency on local external datasets
-        run: pytest tests/unit/
+        # The integration test compares Lab Mode with the R output (data in tests/data)
+        run: pytest tests/unit/ tests/integration/

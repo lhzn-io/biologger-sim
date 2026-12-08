@@ -47,3 +47,21 @@ def test_explicit_constant_is_quiet_in_both_modes() -> None:
         warnings.simplefilter("error")
         for mode in ("LAB", "SIMULATION"):
             assert _speed_model(_config(mode, speed_model="constant")) is SpeedModel.CONSTANT
+
+
+def test_strict_r_parity_restores_r_dead_reckoning() -> None:
+    entity = {
+        "sim_id": "tag",
+        "input_file": "tag.csv",
+        "strict_r_parity": True,
+        "dead_reckoning": {"constant_speed_m_s": 0.7, "pitch_projection": True},
+    }
+    with pytest.warns(UserWarning) as record:
+        config = PipelineConfig.model_validate(
+            {"mode": "LAB", "simulation": {"entities": [entity]}}
+        )
+    dr = config.simulation.entities[0].dead_reckoning
+    assert dr.constant_speed_m_s == 1.0
+    assert dr.pitch_projection is False
+    messages = " ".join(str(w.message) for w in record)
+    assert "constant_speed_m_s" in messages and "pitch_projection" in messages

@@ -336,6 +336,21 @@ class EntityConfig(BaseModel):
                 )
                 self.calibration.sensor_signs = SensorSigns.R_SCRIPT
 
+            # 5. Dead reckoning: the R script integrates 1 m/s, all of it horizontal
+            dr = self.dead_reckoning
+            if dr.constant_speed_m_s != 1.0:
+                warnings.warn(
+                    f"[{self.sim_id}] strict_r_parity overrides constant_speed_m_s to 1.0.",
+                    stacklevel=2,
+                )
+                dr.constant_speed_m_s = 1.0
+            if dr.pitch_projection:
+                warnings.warn(
+                    f"[{self.sim_id}] strict_r_parity overrides pitch_projection to false.",
+                    stacklevel=2,
+                )
+                dr.pitch_projection = False
+
         return self
 
 
