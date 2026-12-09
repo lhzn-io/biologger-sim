@@ -52,6 +52,11 @@ Tracks and Currents
    :undoc-members:
    :show-inheritance:
 
+.. automodule:: biologger_sim.core.track_score
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
 Scientific Functions
 --------------------
 
@@ -84,6 +89,11 @@ I/O & Streams
    :show-inheritance:
 
 .. automodule:: biologger_sim.io.zmq_publisher
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: biologger_sim.io.score_track
    :members:
    :undoc-members:
    :show-inheritance:

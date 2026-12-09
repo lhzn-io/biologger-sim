@@ -374,6 +374,10 @@ step:
    forcing store. ``config.yaml`` and ``environment.txt`` sit beside ``track.json``. When the
    simulator's working tree had uncommitted changes, ``code.patch`` sits there too.
 
+``score.json``
+   Written beside ``track.json`` by ``score-track`` (see :ref:`scoring-a-track`); not part of
+   the export.
+
 ``current_field``
    Present when the bundle carries the ocean model's own current around the track (below), as
    ``{file, schema}``.
@@ -509,3 +513,51 @@ Northeast Shelf, HYCOM off it); the portal opens their successors for links to t
 The biologger portal's compare page (``/deployments/<id>/compare``) draws a deployment's
 variants together. The page also shows each variant's depth against the seafloor and the
 separation between the variants over time.
+
+.. _scoring-a-track:
+
+Scoring a track
+---------------
+
+``python -m biologger_sim score-track <bundle> [<bundle> ...]`` scores track bundles against what
+is known independently of them, writes ``score.json`` (schema ``track-score-v1``) into each
+bundle and prints a table. Every change to the track estimate is scored on the same deployments
+before it is kept. The metrics are provenance metrics (``by: score-track``):
+
+.. list-table::
+   :header-rows: 1
+
+   * - Metric
+     - Meaning
+   * - ``end_fix_miss``, ``end_fix_miss_pct_path``
+     - Distance (m) from the track at the end fix's time to the end fix, and as a percent of
+       the track's horizontal path length (``path_length``). Zero by construction for a track
+       pinned to the end fix; the bundle's ``end_fix_miss_before_placement`` is then the
+       open-loop miss, dead reckoning from the start fix alone
+   * - ``interior_fix_miss_median``, ``interior_fix_count``
+     - The misses at fixes no track model uses yet (``--fixes``, for example Argos positions),
+       which test a track the way held-out fixes do :cite:p:`wensveen2015,liu2015`.
+       ``score.json`` lists each fix's miss, in units of its 1-sigma error where the CSV gives
+       one
+   * - ``prism_outside_share``, ``required_speed``
+     - The share of samples outside the space-time prism at the speed bound (farther from the
+       start fix than the bound allows since it, or from the end fix than the bound allows
+       before it), and the smallest bound the whole track keeps to, over samples at least 60 s
+       from a fix. For a track that misses the end fix, ``required_speed`` is the miss over the
+       last minute
+   * - ``speed_p50``, ``speed_p95``, ``speed_max``, ``speed_over_bound_share``
+     - Net horizontal displacement over 60 s windows divided by the window: median, 95th
+       percentile, maximum, and the share of windows faster than the bound. A window that
+       spans a gap is left out. Turns within a window make it slower than the through-water
+       speed
+   * - ``below_seafloor_share``, ``below_seafloor_max``, ``dem_covered_share``
+     - With ``--dem`` (a directory with ``meta.json`` and ``elevation.bin`` as topobathykit
+       serves them): the share of DEM-covered samples more than 10 m below the seafloor, the
+       deepest (m), and the share of samples the DEM covers. Elevation is bilinear between
+       cell centers, as in the portal's compare page
+
+The speed bound is the bundle's ``v_max_m_s`` (else the species default; ``--v-max`` overrides
+it). A fix up to 10 minutes outside the track's time span (a record that starts after the
+release fix) is compared with the first or last sample; ``score.json`` records the gap, and a
+fix farther outside has no miss. The ``--fixes`` CSV has columns ``time_utc, lat, lon, source``
+and optionally ``error_m``.
