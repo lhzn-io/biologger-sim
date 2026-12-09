@@ -6,7 +6,8 @@ class KalmanFilter:
     """
     Simple Kalman filter for depth estimation.
 
-    State vector: [depth, vertical_velocity]
+    State vector: [depth, depth rate], both positive down.
+    Input: vertical acceleration, positive down (the second derivative of depth).
     Observation: depth (typically lower frequency than acceleration)
     """
 
@@ -34,7 +35,12 @@ class KalmanFilter:
         self.r = measurement_noise
 
     def predict(self, dt: float, accel_z_filtered: float) -> None:
-        """Prediction step (optimized scalar math)."""
+        """Prediction step (optimized scalar math).
+
+        Args:
+            dt: Time step in seconds
+            accel_z_filtered: Vertical acceleration in m/s^2, positive down
+        """
         # x = F*x + B*u
         self.x0 = self.x0 + self.x1 * dt + 0.5 * dt**2 * accel_z_filtered
         self.x1 = self.x1 + dt * accel_z_filtered
@@ -64,12 +70,13 @@ class KalmanFilter:
         self.x0 = self.x0 + k0 * y
         self.x1 = self.x1 + k1 * y
 
-        # P = (I - K*H) * P
-        # I - K*H = [[1-k0, 0], [-k1, 1]]
-        # New P = [[(1-k0)*p00, (1-k0)*p01], [-k1*p00 + p01, -k1*p01 + p11]]
-        self.p00 = (1.0 - k0) * self.p00
-        self.p01 = (1.0 - k0) * self.p01
-        self.p11 = -k1 * self.p01 + self.p11
+        # Joseph form: P = (I - K*H) P (I - K*H)' + K R K', with I - K*H = [[1-k0, 0], [-k1, 1]].
+        # It equals (I - K*H) P for the optimal K and stays symmetric and positive
+        # semidefinite under rounding. Every term reads the pre-update P.
+        p00, p01, p11 = self.p00, self.p01, self.p11
+        self.p00 = (1.0 - k0) ** 2 * p00 + k0**2 * self.r
+        self.p01 = (1.0 - k0) * (p01 - k1 * p00) + k0 * k1 * self.r
+        self.p11 = p11 - 2.0 * k1 * p01 + k1**2 * p00 + k1**2 * self.r
 
     def get_depth(self) -> float:
         return float(self.x0)

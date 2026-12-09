@@ -207,7 +207,7 @@ crossover_signal = fast_ema - slow_ema
 if abs(crossover_signal) > threshold:
     log_full_resolution()  # Behavioral transition detected
 else:
-    log_summary_only()     # Steady state
+    log_summary_only()  # Steady state
 ```
 
 **Features**:
@@ -273,10 +273,10 @@ particles = run_particle_filter(sensor_data)
 uncertainty = compute_position_uncertainty(particles)
 
 if uncertainty > threshold:
-    log_full_data()      # Model uncertain, need ground truth
-    update_model()       # Online learning
+    log_full_data()  # Model uncertain, need ground truth
+    update_model()  # Online learning
 else:
-    log_summary_only()   # Model confident
+    log_summary_only()  # Model confident
 ```
 
 ---
@@ -381,11 +381,11 @@ Inspired by finance (MACD), adapted for biologging.
 # Slow: α=0.01 (daily rhythm)
 
 features = [
-    fast_ema - slow_ema,         # Primary signal (inflection detector)
+    fast_ema - slow_ema,  # Primary signal (inflection detector)
     abs(fast_ema - medium_ema),  # Activity intensity
-    medium_ema - slow_ema,       # Trend
-    zero_crossings_per_minute,   # State change frequency
-    signal_variance_10s,         # Stability measure
+    medium_ema - slow_ema,  # Trend
+    zero_crossings_per_minute,  # State change frequency
+    signal_variance_10s,  # Stability measure
 ]
 ```
 
@@ -395,13 +395,13 @@ features = [
 signal = fast_ema - slow_ema
 
 if signal > 2.0:
-    state = "RAPID_CHANGE"   # Breach, attack, escape
+    state = "RAPID_CHANGE"  # Breach, attack, escape
 elif signal > 0.5:
-    state = "TRANSITION"     # Diving, turning
+    state = "TRANSITION"  # Diving, turning
 elif abs(signal) < 0.2:
-    state = "STEADY"         # Cruising, gliding
+    state = "STEADY"  # Cruising, gliding
 elif signal < -0.5:
-    state = "STABILIZING"    # Leveling off
+    state = "STABILIZING"  # Leveling off
 ```
 
 ### Battery Life Extension
@@ -668,6 +668,7 @@ Replace scipy filter with hand-written Direct Form II Transposed loop:
 ```python
 from numba import jit
 
+
 @jit(nopython=True)
 def butterworth_4th_order(samples, b, a, zi):
     """JIT-compiled 4th-order IIR filter (DFII-T form)."""
@@ -675,7 +676,7 @@ def butterworth_4th_order(samples, b, a, zi):
     for i, x in enumerate(samples):
         y[i] = b[0] * x + zi[0]
         for j in range(len(zi) - 1):
-            zi[j] = b[j+1] * x - a[j+1] * y[i] + zi[j+1]
+            zi[j] = b[j + 1] * x - a[j + 1] * y[i] + zi[j + 1]
         zi[-1] = b[-1] * x - a[-1] * y[i]
     return y, zi
 ```
@@ -697,12 +698,13 @@ Already integrated for coordinate transforms (see `omni.warp` mention in Phase 3
 ```python
 import warp as wp
 
+
 @wp.kernel
 def apply_rotation_batch(
     accel: wp.array(dtype=wp.vec3),
     roll: wp.array(dtype=float),
     pitch: wp.array(dtype=float),
-    out: wp.array(dtype=wp.vec3)
+    out: wp.array(dtype=wp.vec3),
 ):
     tid = wp.tid()
     # Vectorized rotation logic
@@ -1252,9 +1254,7 @@ else:
 trajectories = []
 for i in range(100):
     traj = simulate_trajectory(
-        start=gps_last_surface,
-        sensors=sensor_history,
-        uncertainty=current_uncertainty
+        start=gps_last_surface, sensors=sensor_history, uncertainty=current_uncertainty
     )
     trajectories.append(traj)
 

@@ -45,9 +45,7 @@ class MLXInertialTensorProcessor(BiologgerProcessor):
             self.logger.setLevel(logging.DEBUG)
 
         if mx is None:
-            raise ImportError(
-                "Apple MLX not found. MLXInertialTensorProcessor requires 'mlx'."
-            )
+            raise ImportError("Apple MLX not found. MLXInertialTensorProcessor requires 'mlx'.")
 
         # Configure default device
         if device == "gpu":

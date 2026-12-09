@@ -232,7 +232,8 @@ class StreamingProcessor(BiologgerProcessor):
         # 4. Gsep & Static Components
         # During warmup: use raw accel as static approximation, 0 for dynamic
         # After warmup: proper Gsep separation
-        if len(self.accel_buffer) < self.filt_len:
+        warmup = len(self.accel_buffer) < self.filt_len
+        if warmup:
             # Warmup: use raw acceleration as static estimate (assumes low motion at start)
             static_x, static_y, static_z = ax_att, ay_att, az_att
             # No dynamic separation yet - use 0 (reasonable for deployment start)
@@ -282,9 +283,9 @@ class StreamingProcessor(BiologgerProcessor):
         # Update accumulated time for INSSolution
         self.current_time += actual_dt
 
-        # During warmup (ODBA is NaN), use 0.0 vertical accel to avoid unreliable predictions
-        # INS still runs to build up state, just without integrating unreliable acceleration
-        if math.isnan(odba_g):
+        # During warmup (Gsep window not yet full), use 0.0 vertical accel to avoid unreliable
+        # predictions. INS still runs to build up state, just without integrating it.
+        if warmup:
             # Warmup: run INS but don't integrate unreliable vertical acceleration
             accel_world = np.array([0.0, 0.0, 0.0])
         else:

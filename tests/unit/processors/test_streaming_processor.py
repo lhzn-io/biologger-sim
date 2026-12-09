@@ -1,8 +1,12 @@
 # Copyright (c) 2025-2026 Long Horizon Observatory
 # Licensed under the Apache License, Version 2.0. See LICENSE file for details.
 
+from typing import Any
+
+import numpy as np
 import pytest
 
+from biologger_sim.core.ins import INSSolution
 from biologger_sim.processors.streaming import StreamingProcessor
 
 
@@ -105,3 +109,34 @@ class TestStreamingProcessor:
         # Rotated Z should be 1.0g (after div 10)
         assert abs(res["Z_Static"] - 1.0) < 0.01
         assert abs(res["Y_Static"]) < 0.01
+
+
+def test_warmup_feeds_no_vertical_acceleration(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Until the Gsep window fills, the INS gets zero vertical acceleration."""
+    seen: list[float] = []
+    original = INSSolution.update
+
+    def spy(self: INSSolution, accel_world: np.ndarray, *args: Any) -> dict[str, Any]:
+        seen.append(float(accel_world[2]))
+        return original(self, accel_world, *args)
+
+    monkeypatch.setattr(INSSolution, "update", spy)
+    filt_len = 5
+    proc = StreamingProcessor(
+        filt_len=filt_len, freq=16, locked_attachment_roll_deg=0.0, locked_attachment_pitch_deg=0.0
+    )
+    for i in range(3 * filt_len):
+        proc.process(
+            {
+                "int aX": 0.0,
+                "int aY": 0.0,
+                "int aZ": 10.0 + (3.0 if i % 2 else -3.0),  # 0.7 g and 1.3 g
+                "int mX": 1.0,
+                "int mY": 0.0,
+                "int mZ": 0.0,
+                "Depth": 10.0,
+                "timestamp": i / 16,
+            }
+        )
+    assert seen[: filt_len - 1] == [0.0] * (filt_len - 1)
+    assert any(a != 0.0 for a in seen[filt_len - 1 :])
