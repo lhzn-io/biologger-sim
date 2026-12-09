@@ -67,7 +67,7 @@ class VelocityEstimator:
 
         Args:
             dt: Time step in seconds
-            vertical_acceleration: Filtered vertical acceleration in m/s²
+            vertical_acceleration: Filtered vertical acceleration in m/s², positive down
         """
         if self.kalman_filter is not None:
             self.kalman_filter.predict(dt, vertical_acceleration)
@@ -182,13 +182,17 @@ class INSSolution:
         Update INS solution with new measurements.
 
         Args:
-            accel_world: World-frame acceleration [ax, ay, az] in m/s²
+            accel_world: World-frame kinematic acceleration [ax, ay, az] in m/s², z positive
+                up (gravity removed)
             depth_measurement: Depth measurement in meters, None if not available
             dt: Time step since last update in seconds
             current_time: Current timestamp
 
         Returns:
-            Dictionary with updated state estimates
+            Dictionary with updated state estimates. ``vertical_velocity`` is the
+            integrated z acceleration (positive up). ``velocity_estimate`` is the Kalman
+            depth rate (positive down) once the filter is initialized, and
+            ``vertical_velocity`` before.
         """
         # Extract vertical acceleration (Z component in world frame)
         accel_z_world = float(accel_world[2])
@@ -221,8 +225,9 @@ class INSSolution:
             self.velocity_estimator.initialize(depth_val)
 
         if self.velocity_estimator.is_initialized():
-            # Prediction step
-            self.velocity_estimator.predict(dt, accel_z_world)
+            # Prediction step. Depth is positive down and accel_world is z-up, so the
+            # filter takes the negated acceleration.
+            self.velocity_estimator.predict(dt, -accel_z_world)
 
             # Update step (only at ~1Hz or when depth value changes materially)
             if depth_val is not None:
