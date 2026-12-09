@@ -8,7 +8,7 @@ goes inside a step is open, so a new track algorithm needs no format change.
 
 A **step** is ``{"step", "method", "version", "status", "params"}``:
 
-- ``step`` is the stage of the pipeline (``orientation`` when the tag moved,
+- ``step`` is the stage of the pipeline (``orientation`` when the tag moved, ``depth``,
   ``dead_reckoning``, ``current_correction``,
   ``placement``; later ones, such as a bathymetry constraint or a smoother, are new names);
 - ``method`` is the algorithm used for it (``fix_pinned``, ``forcingkit``);
@@ -35,6 +35,10 @@ STATUSES = ("applied", "failed")
 METHOD_VERSIONS: dict[str, int] = {
     # orientation
     "per_mount": 1,
+    # depth (core.depth; acausal_interpolate is the R recipe)
+    "acausal_interpolate": 1,
+    "causal_sample_hold": 1,
+    "off": 1,
     # dead_reckoning
     "odba_scaled": 1,
     "constant": 1,

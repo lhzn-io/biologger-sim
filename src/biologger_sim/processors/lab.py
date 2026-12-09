@@ -34,6 +34,7 @@ from numpy.typing import NDArray
 
 from biologger_sim.core import provenance
 from biologger_sim.core.currents import CurrentDrift, compute_current_drift, make_sampler
+from biologger_sim.core.depth import RAW_DEPTH_PARAMS, DepthResult, estimate_depth
 from biologger_sim.core.georef import GeoReference
 from biologger_sim.core.numeric_utils import safe_float
 from biologger_sim.core.processor_interface import BiologgerProcessor, TrackUnavailableError
@@ -175,6 +176,9 @@ class PostFactoProcessor(BiologgerProcessor):
         # Used for buffer initialization below
         enable_depth_interpolation = depth_cfg.algorithm == DepthAlgorithm.ACAUSAL_INTERP
         self.enable_depth_interpolation = enable_depth_interpolation
+        self.depth_cfg = depth_cfg
+        # Set in _process_batch_data when the batch carried a depth column to estimate from.
+        self.depth_result: DepthResult | None = None
 
         self.zmq_publisher = zmq_publisher
         self.eid = eid
@@ -479,77 +483,20 @@ class PostFactoProcessor(BiologgerProcessor):
             "accel_rotated": accel_rotated,
         }
 
-        # Store depth if available (with interpolation)
+        # Depth and vertical velocity (core.depth; acausal_interpolate is the R recipe), only
+        # when the batch kept the depth column (acausal_interpolate in r_exact_mode).
         if self.batch_depth_data:
-            depth_arr = np.array(self.batch_depth_data)
-            # Interpolate NaNs if present (acausal/batch interpolation)
-            nans = np.isnan(depth_arr)
-            if np.any(nans):
-                # Create x-axis indices
-                x = np.arange(len(depth_arr))
-                # Interpolate nans using valid data points
-                # Note: This handles gaps in the 1Hz/0.2Hz depth data
-                depth_arr[nans] = np.interp(x[nans], x[~nans], depth_arr[~nans])
-
-            # Apply 5-second moving average smoothing (R-compatible)
-            # R: stats::filter(dat$Depth, filter=rep(1,freq * 5) / (freq * 5))
-            window_size = int(self.freq * 5)
-            if len(depth_arr) >= window_size:
-                kernel = np.ones(window_size) / window_size
-                # Use mode='same' to match centered filter behavior
-                # Note: This introduces edge effects (zeros assumed outside)
-                # To mitigate, we could pad, but for now we stick to simple convolution
-                # or we can use a more robust method if needed.
-                # R's stats::filter produces NAs at ends. We prefer valid values.
-                # Let's use 'valid' and pad with edge values to avoid zero-assumption artifacts
-                pad_width = window_size // 2
-                depth_padded = np.pad(depth_arr, pad_width, mode="edge")
-                depth_smoothed = np.convolve(depth_padded, kernel, mode="valid")
-
-                # Trim to original length if necessary
-                # (should match exactly if window is odd/even handled right)
-                # If window is even (e.g. 80), 'valid' on padded (N + 80) -> N + 1?
-                # Let's check sizes.
-                # Len(padded) = N + 2*pad_width.
-                # Len(valid) = Len(padded) - window_size + 1 = N + 2*(W//2) - W + 1.
-                # If W=80, pad=40. Len = N + 80 - 80 + 1 = N + 1.
-                # We might have one extra sample.
-
-                if len(depth_smoothed) > len(depth_arr):
-                    depth_smoothed = depth_smoothed[: len(depth_arr)]
-                elif len(depth_smoothed) < len(depth_arr):
-                    # Should not happen with this padding logic usually
-                    pass
-
-                depth_arr = depth_smoothed
-
-            self.batch_results["Depth"] = depth_arr
-
-            # Calculate vertical velocity (R-style: diff of depth)
-            # dat$vertical_velocity <- c(0, diff(dat$Depth))
-            # dat$vertical_velocity <- c(stats::filter(dat$vertical_velocity,
-            #                                          filter = rep(1,5) / 5))
-
-            # 1. Calculate diff (prepend 0 to maintain length)
-            vert_vel = np.diff(depth_arr, prepend=depth_arr[0])
-
-            # 2. Smooth
-            # R code uses `rep(1,5)/5` which is explicitly 5 samples, despite comments in R code
-            # mentioning "5 second running mean". We stick to the code implementation (5 samples)
-            # rather than the comment intent (5 seconds) to ensure exact output matching.
-            vv_window_size = 5
-            if len(vert_vel) >= vv_window_size:
-                vv_kernel = np.ones(vv_window_size) / vv_window_size
-                vv_pad_width = vv_window_size // 2
-                vv_padded = np.pad(vert_vel, vv_pad_width, mode="edge")
-                vv_smoothed = np.convolve(vv_padded, vv_kernel, mode="valid")
-
-                if len(vv_smoothed) > len(vert_vel):
-                    vv_smoothed = vv_smoothed[: len(vert_vel)]
-
-                vert_vel = vv_smoothed
-
-            self.batch_results["vertical_velocity"] = vert_vel
+            self.depth_result = estimate_depth(
+                self.depth_cfg,
+                np.asarray(self.batch_timestamps, dtype=np.float64),
+                self.batch_depth_data,
+                self.batch_results["pitch_rad"],
+                self.dr_cfg.constant_speed_m_s,
+                self.freq,
+            )
+            self.batch_results["Depth"] = self.depth_result.depth
+            self.batch_results["vertical_velocity"] = self.depth_result.vertical_velocity
+            self.batch_results["depth_rate_m_s"] = self.depth_result.depth_rate_m_s
 
         # Water temperature: tags log it at 1 Hz or slower between accelerometer records, so the
         # gaps are filled by linear interpolation between logged values (held flat before the
@@ -1020,6 +967,7 @@ class PostFactoProcessor(BiologgerProcessor):
             pipeline.append(
                 provenance.step("orientation", "per_mount", {"mounts": self.mount_record})
             )
+        pipeline.append(self._depth_step())
         pipeline.append(provenance.step("dead_reckoning", SpeedModel.CONSTANT.value, dr_params))
 
         cc = self.current_correction_record
@@ -1049,6 +997,24 @@ class PostFactoProcessor(BiologgerProcessor):
             provenance.metric("end_fix_miss", q.get("end_fix_miss_m"), "m"),
         ]
         return {"pipeline": pipeline, "metrics": metrics}
+
+    def _depth_step(self) -> dict[str, Any]:
+        """The provenance ``depth`` step: the estimator that ran, or the raw depth column."""
+        if self.depth_result is not None:
+            r = self.depth_result
+            return provenance.step("depth", r.algorithm_used.value, dict(r.params))
+        configured = self.depth_cfg.algorithm
+        if configured == DepthAlgorithm.ACAUSAL_INTERP:
+            # Interpolation was configured, but the batch kept no depth column to estimate from
+            # (not r_exact_mode, or no records), so each record kept its raw depth.
+            return provenance.step(
+                "depth",
+                configured.value,
+                {"reason": "no batch depth column; raw depth per record"},
+                status="failed",
+            )
+        # causal_sample_hold and off: each record keeps its raw depth, vertical velocity 0.
+        return provenance.step("depth", configured.value, dict(RAW_DEPTH_PARAMS))
 
     def _get_attachment_angles(self) -> tuple[float | None, float | None]:
         """Get attachment angles (either computed, locked, or None)."""
@@ -1376,6 +1342,9 @@ class PostFactoProcessor(BiologgerProcessor):
 
             if "temperature_c" in res:
                 output["temperature_c"] = res["temperature_c"][idx]
+
+            if "depth_rate_m_s" in res:
+                output["depth_rate_m_s"] = res["depth_rate_m_s"][idx]
 
             # Publish to ZMQ if enabled
             if self.zmq_publisher and self.eid is not None and self.sim_id is not None:
