@@ -91,3 +91,14 @@ def test_downward_acceleration_increases_depth() -> None:
         out = ins.update(np.array([0.0, 0.0, -0.5]), None, DT, i * DT)
     assert out["depth_kalman_filtered"] > 20.0
     assert out["velocity_estimate"] > 0.0
+
+
+def test_velocity_estimate_is_positive_down_before_filter_starts() -> None:
+    """Without a depth reading the filter is idle; the fallback velocity is still a depth rate."""
+    ins = INSSolution(sample_rate=FS, biological_constraints=None)
+    for i in range(FS):
+        out = ins.update(np.array([0.0, 0.0, 0.5]), None, DT, i * DT)
+    assert not out["kalman_initialized"]
+    assert out["vertical_velocity"] > 0.0  # z-up integration: rising
+    assert out["velocity_estimate"] < 0.0  # depth rate: getting shallower
+    assert ins.get_velocity_estimate()[2] < 0.0

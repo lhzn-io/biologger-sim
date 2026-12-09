@@ -190,9 +190,9 @@ class INSSolution:
 
         Returns:
             Dictionary with updated state estimates. ``vertical_velocity`` is the
-            integrated z acceleration (positive up). ``velocity_estimate`` is the Kalman
-            depth rate (positive down) once the filter is initialized, and
-            ``vertical_velocity`` before.
+            integrated z acceleration (positive up). ``velocity_estimate`` is the depth rate
+            (positive down): the Kalman estimate once the filter is initialized, and the
+            negated ``vertical_velocity`` before.
         """
         # Extract vertical acceleration (Z component in world frame)
         accel_z_world = float(accel_world[2])
@@ -258,7 +258,7 @@ class INSSolution:
 
         else:
             depth_kalman_filtered = depth_val if depth_val is not None else float("nan")
-            velocity_kalman_estimate = self.vertical_velocity
+            velocity_kalman_estimate = -self.vertical_velocity
 
         # Apply biological constraints to simple velocity integration (if enabled)
         if self.max_velocity is not None and abs(self.vertical_velocity) > self.max_velocity:
@@ -277,13 +277,13 @@ class INSSolution:
         Get current velocity estimate.
 
         Returns:
-            Tuple of (vx, vy, vz) velocity components in m/s
+            Tuple of (vx, vy, vz) velocity components in m/s, vz positive down (depth rate)
         """
         # For now, only vertical velocity is estimated
         if self.velocity_estimator.is_initialized():
             vz = self.velocity_estimator.get_velocity()
         else:
-            vz = self.vertical_velocity
+            vz = -self.vertical_velocity
 
         return (0.0, 0.0, vz)
 
