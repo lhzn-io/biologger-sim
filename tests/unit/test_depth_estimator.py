@@ -5,7 +5,9 @@
 
 ``tests/data/golden_r_depth.npz`` holds lab mode's ``Depth`` and ``vertical_velocity`` for the
 RED001 R baseline window (strict_r_parity), written from main at fcac794 before the depth code
-moved into ``core.depth.r_interp``. The arrays must match it bit for bit.
+moved into ``core.depth.r_interp``. The arrays must match it within GOLDEN_ATOL: the same code
+gives bit-identical arrays on one machine, but ``np.convolve`` rounds the last bits
+differently on other CPUs (SIMD dispatch), as on the CI runner.
 """
 
 import dataclasses
@@ -25,6 +27,9 @@ from biologger_sim.processors.lab import PostFactoProcessor
 
 DATA = Path(__file__).resolve().parents[1] / "data"
 GOLDEN = DATA / "golden_r_depth.npz"
+# Depth in meters, vertical_velocity in meters per sample; float64 rounding of an
+# 80-sample running mean of depths near 40 m is about 1e-14.
+GOLDEN_ATOL = 1e-12
 STABLE_CSV = DATA / "stable_period" / "RED001_20220812_19A0564_stable_period.csv"
 FREQ = 16
 
@@ -82,15 +87,17 @@ class TestGolden:
         out, _ = strict_run
         golden = np.load(GOLDEN)
         for col in ("Depth", "vertical_velocity"):
-            assert np.array_equal(out[col].to_numpy(np.float64), golden[col]), col
+            np.testing.assert_allclose(
+                out[col].to_numpy(np.float64), golden[col], rtol=0, atol=GOLDEN_ATOL, err_msg=col
+            )
 
     def test_depth_rate_is_vertical_velocity_per_second(
         self, strict_run: tuple[pd.DataFrame, PostFactoProcessor]
     ) -> None:
         out, _ = strict_run
-        golden = np.load(GOLDEN)
         assert np.array_equal(
-            out["depth_rate_m_s"].to_numpy(np.float64), golden["vertical_velocity"] * FREQ
+            out["depth_rate_m_s"].to_numpy(np.float64),
+            out["vertical_velocity"].to_numpy(np.float64) * FREQ,
         )
 
     def test_provenance_records_the_r_recipe(
