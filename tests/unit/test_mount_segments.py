@@ -163,4 +163,4 @@ class TestMovedTag:
         df, _ = _deployment()
         proc, _ = _process(df.iloc[: 2 * N], CalibrationConfig(mount_yaw_deg=180.0))
         assert proc.mount_record == []
-        assert proc.provenance_record()["pipeline"][0]["step"] == "dead_reckoning"
+        assert "orientation" not in [s["step"] for s in proc.provenance_record()["pipeline"]]
