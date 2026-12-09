@@ -4,7 +4,8 @@
 """The R script's depth recipe (``acausal_interpolate``), as lab mode has always run it.
 
 Moved from ``PostFactoProcessor._process_batch_data`` without changes; strict R parity relies on
-its output bit for bit, so any change here also bumps ``METHOD_VERSIONS["acausal_interpolate"]``.
+its output matching the golden arrays to 1e-12 m, so any change here also bumps
+``METHOD_VERSIONS["acausal_interpolate"]``.
 """
 
 from __future__ import annotations
