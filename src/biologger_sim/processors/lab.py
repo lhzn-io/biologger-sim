@@ -525,14 +525,6 @@ class PostFactoProcessor(BiologgerProcessor):
 
             self.batch_results["Depth"] = depth_arr
 
-        # Water temperature: tags log it at 1 Hz or slower between accelerometer records, so the
-        # gaps are filled by linear interpolation between logged values (held flat before the
-        # first and after the last), as depth is; no smoothing. Absent when nothing was logged.
-        if self.batch_temperature_data:
-            temp_arr = fill_between_logged(np.array(self.batch_temperature_data, dtype=np.float64))
-            if temp_arr is not None:
-                self.batch_results["temperature_c"] = temp_arr
-
             # Calculate vertical velocity (R-style: diff of depth)
             # dat$vertical_velocity <- c(0, diff(dat$Depth))
             # dat$vertical_velocity <- c(stats::filter(dat$vertical_velocity,
@@ -558,6 +550,14 @@ class PostFactoProcessor(BiologgerProcessor):
                 vert_vel = vv_smoothed
 
             self.batch_results["vertical_velocity"] = vert_vel
+
+        # Water temperature: tags log it at 1 Hz or slower between accelerometer records, so the
+        # gaps are filled by linear interpolation between logged values (held flat before the
+        # first and after the last), as depth is; no smoothing. Absent when nothing was logged.
+        if self.batch_temperature_data:
+            temp_arr = fill_between_logged(np.array(self.batch_temperature_data, dtype=np.float64))
+            if temp_arr is not None:
+                self.batch_results["temperature_c"] = temp_arr
 
         # Store velocity if available (with interpolation)
         if self.batch_velocity_data:

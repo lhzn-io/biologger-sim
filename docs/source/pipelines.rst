@@ -356,6 +356,19 @@ constructor argument, and the pipeline always uses its default of 48 samples (3 
 Key Configuration Decisions
 ---------------------------
 
+**strict_r_parity**:
+
+``true`` sets everything that decides whether the output matches the R scripts, with a warning
+for each setting it changes: ``clock_source: fixed_frequency``, batch-computed attachment angles
+and magnetometer offsets, ``depth_estimation.algorithm: acausal_interp``,
+``sensor_signs: r_script``, ``dead_reckoning.constant_speed_m_s: 1.0`` and
+``dead_reckoning.pitch_projection: false``. It applies in either mode; in Simulation Mode it
+also runs the entity through ``PostFactoProcessor``. Track models and current correction still
+apply on top. ``tests/integration/test_lab_baseline.py`` runs RED001's stable period (19,202
+records at 16 Hz) under this profile and compares pitch, roll, static acceleration, ODBA,
+heading, depth, vertical velocity and the dead-reckoned track with the R output; heading and
+track agree to about 1e-10.
+
 **clock_source** (Lab Mode):
 
 - ``fixed_frequency``: Uses the nominal dt = 1/sampling_rate. Matches the legacy R behavior.
@@ -440,7 +453,7 @@ The sensor signs must match the run config (``--sensor-signs``).
 
 - ``false`` (default): All of the speed is horizontal, as in the R scripts.
 - ``true``: Only speed x cos(pitch) moves the track, so steep climbs and dives cover less
-  ground. See :doc:`tracks`.
+  ground. See :doc:`tracks`. ``strict_r_parity: true`` turns it off.
 
 **dead_reckoning.current_correction** (post-facto mode):
 
