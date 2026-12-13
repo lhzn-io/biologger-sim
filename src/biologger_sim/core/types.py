@@ -293,64 +293,11 @@ class EntityConfig(BaseModel):
 
     @model_validator(mode="after")
     def enforce_r_parity(self) -> "EntityConfig":
-        """Enforces R-parity settings if strict mode is enabled."""
+        """Resets every option core/options.py forces to its R value, if strict mode is on."""
         if self.strict_r_parity:
-            # 1. Clock Source (formerly True Integration)
-            if self.clock_source != ClockSource.FIXED_FREQ:
-                warnings.warn(
-                    f"[{self.sim_id}] strict_r_parity overrides clock_source to FIXED_FREQ.",
-                    stacklevel=2,
-                )
-                self.clock_source = ClockSource.FIXED_FREQ
+            from biologger_sim.core.options import enforce_r_parity
 
-            # 2. Calibration Modes
-            if self.calibration.attachment_angle_mode != CalibrationMode.BATCH_COMPUTE:
-                warnings.warn(
-                    f"[{self.sim_id}] strict_r_parity overrides attachment_angle_mode "
-                    "to BATCH_COMPUTE.",
-                    stacklevel=2,
-                )
-                self.calibration.attachment_angle_mode = CalibrationMode.BATCH_COMPUTE
-
-            if self.calibration.magnetometer_mode != CalibrationMode.BATCH_COMPUTE:
-                warnings.warn(
-                    f"[{self.sim_id}] strict_r_parity overrides magnetometer_mode "
-                    "to BATCH_COMPUTE.",
-                    stacklevel=2,
-                )
-                self.calibration.magnetometer_mode = CalibrationMode.BATCH_COMPUTE
-
-            # 3. Depth Algorithm
-            if self.depth_estimation.algorithm != DepthAlgorithm.ACAUSAL_INTERP:
-                warnings.warn(
-                    f"[{self.sim_id}] strict_r_parity overrides depth algorithm to ACAUSAL_INTERP.",
-                    stacklevel=2,
-                )
-                self.depth_estimation.algorithm = DepthAlgorithm.ACAUSAL_INTERP
-
-            # 4. Sensor signs: the R script reads the channels as recorded
-            if self.calibration.sensor_signs != SensorSigns.R_SCRIPT:
-                warnings.warn(
-                    f"[{self.sim_id}] strict_r_parity overrides sensor_signs to R_SCRIPT.",
-                    stacklevel=2,
-                )
-                self.calibration.sensor_signs = SensorSigns.R_SCRIPT
-
-            # 5. Dead reckoning: the R script integrates 1 m/s, all of it horizontal
-            dr = self.dead_reckoning
-            if dr.constant_speed_m_s != 1.0:
-                warnings.warn(
-                    f"[{self.sim_id}] strict_r_parity overrides constant_speed_m_s to 1.0.",
-                    stacklevel=2,
-                )
-                dr.constant_speed_m_s = 1.0
-            if dr.pitch_projection:
-                warnings.warn(
-                    f"[{self.sim_id}] strict_r_parity overrides pitch_projection to false.",
-                    stacklevel=2,
-                )
-                dr.pitch_projection = False
-
+            enforce_r_parity(self)
         return self
 
 

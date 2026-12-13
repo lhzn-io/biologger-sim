@@ -64,6 +64,7 @@ Documentation
 
    getting_started
    pipelines
+   options
    tracks
    processors
    design/simulation_architecture
