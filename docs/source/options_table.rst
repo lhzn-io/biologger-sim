@@ -33,12 +33,12 @@
      - not read
      - Declared only. Lab Mode fits the magnetometer offsets from the records; Simulation Mode uses locked_mag_offset_* when they are set.
    * - ``depth_estimation.algorithm``
-     - acausal_interpolate, causal_sample_hold, off
+     - acausal_interpolate, causal_sample_hold, off, pitch_fused
      - causal_sample_hold
      - acausal_interpolate
      - lab
      - in use
-     - Lab Mode depth. acausal_interpolate interpolates the readings and takes a 5 s mean (R); causal_sample_hold and off both keep the raw readings. Simulation Mode ignores it.
+     - Lab Mode depth. acausal_interpolate interpolates the readings and takes a 5 s mean (R); pitch_fused predicts depth from swim speed and pitch and corrects it at each reading; causal_sample_hold and off both keep the raw readings. Simulation Mode ignores it.
    * - ``calibration.sensor_signs``
      - r_script, negated
      - r_script
@@ -88,3 +88,24 @@
      - lab, streaming
      - in use
      - Fit and remove a depth-dependent accelerometer offset.
+   * - ``depth_estimation.pitch_fused.depth_readings``
+     - auto, raw, slope_changes
+     - auto
+     - not forced (R: not used)
+     - lab
+     - in use
+     - pitch_fused only: where the readings are. raw takes the records with a depth value; slope_changes recovers them from a column interpolated between readings; auto picks raw when the column has gaps.
+   * - ``depth_estimation.pitch_fused.surface_censor``
+     - true, false
+     - true
+     - not forced (R: not used)
+     - lab
+     - in use
+     - pitch_fused only: read a 0 m reading as shallower than one sensor step, not as 0 m.
+   * - ``depth_estimation.pitch_fused.smoother``
+     - rts, none
+     - rts
+     - not forced (R: not used)
+     - lab
+     - in use
+     - pitch_fused only: rts smooths the forward filter backward over the whole record; none keeps the forward (causal) filter.

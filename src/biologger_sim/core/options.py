@@ -80,6 +80,7 @@ OPTIONS: tuple[Option, ...] = (
     Option(
         "depth_estimation.algorithm",
         "Lab Mode depth. acausal_interpolate interpolates the readings and takes a 5 s mean (R); "
+        "pitch_fused predicts depth from swim speed and pitch and corrects it at each reading; "
         "causal_sample_hold and off both keep the raw readings. Simulation Mode ignores it.",
         (LAB,),
         r_value="acausal_interpolate",
@@ -137,6 +138,27 @@ OPTIONS: tuple[Option, ...] = (
         "Fit and remove a depth-dependent accelerometer offset.",
         (LAB, STREAMING),
         r_note="R: false",
+    ),
+    Option(
+        "depth_estimation.pitch_fused.depth_readings",
+        "pitch_fused only: where the readings are. raw takes the records with a depth value; "
+        "slope_changes recovers them from a column interpolated between readings; auto picks "
+        "raw when the column has gaps.",
+        (LAB,),
+        r_note="R: not used",
+    ),
+    Option(
+        "depth_estimation.pitch_fused.surface_censor",
+        "pitch_fused only: read a 0 m reading as shallower than one sensor step, not as 0 m.",
+        (LAB,),
+        r_note="R: not used",
+    ),
+    Option(
+        "depth_estimation.pitch_fused.smoother",
+        "pitch_fused only: rts smooths the forward filter backward over the whole record; none "
+        "keeps the forward (causal) filter.",
+        (LAB,),
+        r_note="R: not used",
     ),
 )
 

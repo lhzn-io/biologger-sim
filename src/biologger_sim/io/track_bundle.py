@@ -88,7 +88,8 @@ COLUMNS: tuple[tuple[str, str, str | None], ...] = (
 ACCEL_SOURCE_COLUMNS = ("X_Accel_rotate", "Y_Accel_rotate", "Z_Accel_rotate")
 # Written after COLUMNS, and only when the run produced their source column: the current the
 # correction applied, the through-water speed dead reckoning used, the rate of depth change, the
-# water temperature, and the acceleration split into its static (gravity) and dynamic parts. The
+# pitch_fused depth filter's swim speed and depth uncertainty, the water temperature, and the
+# acceleration split into its static (gravity) and dynamic parts. The
 # acceleration's unit is the run's, as for VeDBA (ACCEL_COLUMNS take Provenance.vedba_unit).
 OPTIONAL_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("current_east_m_s", "m/s", "current_u"),
@@ -97,6 +98,8 @@ OPTIONAL_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("current_missing", "flag", "current_missing"),
     ("speed_m_s", "m/s", "speed_through_water"),
     ("depth_rate_m_s", "m/s", "depth_rate_m_s"),
+    ("speed_from_depth_m_s", "m/s", "speed_from_depth_m_s"),
+    ("depth_sigma_m", "m", "depth_sigma_m"),
     ("temperature_c", "degC", "temperature_c"),
     ("accel_static_x", "", "X_Static"),
     ("accel_static_y", "", "Y_Static"),
@@ -130,6 +133,15 @@ COLUMN_DESCRIPTIONS = {
     "depth_rate_m_s": (
         "Rate of depth change, positive descending: the output CSV's vertical_velocity (meters "
         "per record, as the R script writes it) times the record rate; value at sample time"
+    ),
+    "speed_from_depth_m_s": (
+        "Swim speed along the body axis that the pitch_fused depth filter estimated from depth "
+        "change and pitch, relaxing toward its prior while the animal swims level; value at "
+        "sample time"
+    ),
+    "depth_sigma_m": (
+        "Standard deviation of the pitch_fused depth (smoothed, or forward only with "
+        "smoother: none); value at sample time"
     ),
     "temperature_c": (
         "Water temperature from the tag's external sensor, linearly interpolated between "

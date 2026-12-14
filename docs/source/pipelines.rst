@@ -23,7 +23,8 @@ Characteristics
 - **Processing**: Acausal algorithms (centered moving averages).
 - **Calibration**: Batch computation from the full dataset (``batch_compute``, the default), or
   locked values (``fixed``).
-- **Depth**: Acausal interpolation of missing values.
+- **Depth**: Acausal interpolation of missing values, or the ``pitch_fused`` filter (see
+  below).
 
 Configuration
 -------------
@@ -338,6 +339,18 @@ are required. The ``locked_*`` values have no default.
 
          depth_estimation:
            algorithm: causal_sample_hold # causal_sample_hold | acausal_interpolate | off
+                                         # | pitch_fused (Lab Mode)
+           pitch_fused:                  # read only with algorithm: pitch_fused
+             depth_readings: auto        # auto | raw | slope_changes
+             speed_prior_m_s: null       # null: dead_reckoning.constant_speed_m_s
+             speed_tau_s: 120.0          # relaxation time of the speed toward the prior (s)
+             q_depth_m: 0.05             # process noise, m per sqrt(s)
+             q_speed_m_s: 0.05           # process noise, m/s per sqrt(s)
+             q_pitch_offset_deg: 0.5     # process noise, deg per sqrt(s)
+             sigma_sensor_m: 0.1         # sensor noise beyond its quantum (m)
+             surface_censor: true        # a 0 m reading means shallower than one step
+             smoother: rts               # rts | none (forward filter only)
+             step_s: 0.1                 # filter time step (s)
 
          dead_reckoning:
            speed_model: odba_scaled      # odba_scaled | constant; Simulation Mode only
@@ -355,6 +368,40 @@ constructor argument, and the pipeline always uses its default of 48 samples (3 
 
 Key Configuration Decisions
 ---------------------------
+
+**depth_estimation.algorithm: pitch_fused** (Lab Mode):
+
+The depth sensors on these tags read about once a second in steps of 0.5 m (RED001) to 1 m
+(the 2026 swordfish tags), so depth interpolated between readings changes only after the
+animal has moved a step. ``pitch_fused`` predicts depth from the animal's motion, swim speed
+times the sine of pitch, at the record rate, and corrects it at each reading with an extended
+Kalman filter; a Rauch-Tung-Striebel pass then smooths it backward over the whole record
+(``core/depth/pitch_fused.py``). The state is depth, swim speed along the body axis and a pitch
+offset (the tag's mounting error and the angle of attack); the speed relaxes toward
+``speed_prior_m_s`` while the animal swims level and its speed cannot be observed.
+
+- Readings: ``raw`` takes the records that hold a depth value (the column is NaN between
+  readings); ``slope_changes`` recovers the readings from a column already interpolated
+  between them, as the slope breaks plus one reading per interval along straight runs.
+- A reading's variance is ``step^2 / 12 + sigma_sensor_m^2``, with ``step`` measured from the
+  readings. With ``surface_censor``, a 0 m reading only says the animal is shallower than one
+  step.
+- Output: the ``Depth``, ``vertical_velocity`` (meters per record, as the R column) and
+  ``depth_rate_m_s`` columns, plus ``speed_from_depth_m_s`` and ``depth_sigma_m``. The
+  provenance ``depth`` step records the readings found, the sensor step, the median speed and
+  pitch offset, and ``pitch_depth_corr``: the correlation, over 10 s windows, of the readings'
+  depth rate with -sin(pitch), positive when the pitch has this package's sign (nose up
+  positive).
+- Fallback: with no pitch, no speed prior, fewer than two readings, or ``pitch_depth_corr``
+  below -0.2 (a pitch of the wrong sign, from ``sensor_signs`` or ``mount_yaw_deg``), the run
+  uses ``acausal_interpolate``, logs a warning and records the reason in the ``depth`` step.
+
+On a synthetic yo-yo diver (0.6 m/s, readings once a second on a 1 m grid) the fused depth
+has 0.09 m RMS error against 0.11 m for interpolation, and a largest error of 0.27 m against
+0.42 m; it recovers the speed within 1% and the pitch offset within 0.1 deg
+(``tests/unit/test_depth_pitch_fused.py``). On RED001's stable period it finds 0.54 m/s and a
+-0.9 deg offset. Depth feeds the current correction, so ``pitch_fused`` also changes
+current-corrected tracks. ``strict_r_parity`` resets the algorithm to ``acausal_interpolate``.
 
 **strict_r_parity**:
 

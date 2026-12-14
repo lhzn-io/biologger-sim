@@ -236,11 +236,33 @@ class DepthAlgorithm(str, Enum):
 
     ACAUSAL_INTERP: Post-hoc, full-batch interpolation (R-compatible).
     CAUSAL_SAMPLE_HOLD: Simple hold/nearest neighbor for real-time.
+    PITCH_FUSED: Depth from swim speed and pitch, corrected by the readings (Lab Mode).
     """
 
     ACAUSAL_INTERP = "acausal_interpolate"
     CAUSAL_SAMPLE_HOLD = "causal_sample_hold"
     OFF = "off"
+    PITCH_FUSED = "pitch_fused"
+
+
+class DepthReadings(str, Enum):
+    """How pitch_fused finds the depth sensor's readings in the depth column.
+
+    RAW: records with a depth value, where the column is NaN between readings.
+    SLOPE_CHANGES: slope breaks, for a column already interpolated between readings.
+    AUTO: RAW when the column has NaN gaps, else SLOPE_CHANGES.
+    """
+
+    AUTO = "auto"
+    RAW = "raw"
+    SLOPE_CHANGES = "slope_changes"
+
+
+class DepthSmoother(str, Enum):
+    """pitch_fused's backward pass: RTS (Rauch-Tung-Striebel), or NONE (forward filter only)."""
+
+    RTS = "rts"
+    NONE = "none"
 
 
 class ClockSource(str, Enum):
@@ -255,10 +277,32 @@ class ClockSource(str, Enum):
     SENSOR_TIME = "sensor_timestamps"
 
 
+class PitchFusedConfig(BaseModel):
+    """Parameters of the pitch_fused depth filter (core.depth.pitch_fused).
+
+    The q_* values are process-noise densities: the standard deviation each state gains per
+    square-root second.
+    """
+
+    depth_readings: DepthReadings = DepthReadings.AUTO
+    # Swim speed the filter relaxes toward (m/s); None takes dead_reckoning.constant_speed_m_s.
+    speed_prior_m_s: float | None = Field(default=None, gt=0)
+    speed_tau_s: float = Field(default=120.0, gt=0)  # relaxation time of the speed (s)
+    q_depth_m: float = Field(default=0.05, ge=0)  # m per sqrt(s)
+    q_speed_m_s: float = Field(default=0.05, ge=0)  # m/s per sqrt(s)
+    q_pitch_offset_deg: float = Field(default=0.5, ge=0)  # deg per sqrt(s)
+    sigma_sensor_m: float = Field(default=0.1, ge=0)  # sensor noise beyond its quantum (m)
+    # A 0 m reading says "shallower than one sensor step", not "at 0 m".
+    surface_censor: bool = True
+    smoother: DepthSmoother = DepthSmoother.RTS
+    step_s: float = Field(default=0.1, gt=0)  # filter time step (s), a whole number of records
+
+
 class DepthConfig(BaseModel):
     """Configuration for depth estimation."""
 
     algorithm: DepthAlgorithm = DepthAlgorithm.CAUSAL_SAMPLE_HOLD
+    pitch_fused: PitchFusedConfig = Field(default_factory=PitchFusedConfig)
 
 
 class ZMQConfig(BaseModel):

@@ -3,20 +3,21 @@
 
 """Depth estimation: one function, :func:`estimate_depth`, picks the estimator.
 
-Each estimator lives in its own module (``r_interp`` is the R script's recipe), so a new one
-sits beside it and is chosen by ``depth_estimation.algorithm`` the way ``apply_track_model``
-picks a track model.
+Each estimator lives in its own module (``r_interp`` is the R script's recipe,
+``pitch_fused`` the filter that predicts depth from swim speed and pitch), chosen by
+``depth_estimation.algorithm`` the way ``apply_track_model`` picks a track model.
 """
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from biologger_sim.core.depth import r_interp
+from biologger_sim.core.depth import pitch_fused, r_interp
 from biologger_sim.core.types import DepthAlgorithm, DepthConfig
 
 # What causal_sample_hold and off do in lab mode, for the provenance depth step.
@@ -55,12 +56,33 @@ def estimate_depth(
     record times (s), ``pitch_rad`` the pitch per record and ``speed_prior`` a through-water
     speed (m/s); ``freq`` is the record rate (Hz). The R recipe uses only ``depth_raw`` and
     ``freq``. ``causal_sample_hold`` and ``off`` return the raw depth with zero vertical
-    velocity, as lab mode has always written them.
+    velocity, as lab mode has always written them. ``pitch_fused`` falls back to the R recipe
+    when it has no pitch for every record, no speed prior, fewer than two readings or a pitch
+    whose sign disagrees with the depth change; the result then names ``acausal_interpolate``,
+    its params give the reason and a warning is logged.
     """
-    del t, pitch_rad, speed_prior  # for estimators that fuse pitch and speed
     algorithm = DepthAlgorithm(cfg.algorithm)
     params: dict[str, Any]
-    if algorithm == DepthAlgorithm.ACAUSAL_INTERP:
+    if algorithm == DepthAlgorithm.PITCH_FUSED:
+        fused, reason = _pitch_fused(cfg, t, depth_raw, pitch_rad, speed_prior, freq)
+        if fused is not None:
+            return DepthResult(
+                depth=fused.depth,
+                # The R column is in meters per record.
+                vertical_velocity=fused.depth_rate_m_s / freq,
+                depth_rate_m_s=fused.depth_rate_m_s,
+                algorithm_used=algorithm,
+                params=fused.params,
+                speed_m_s=fused.speed_m_s,
+                depth_sigma_m=fused.depth_sigma_m,
+            )
+        logging.getLogger(__name__).warning(
+            "pitch_fused depth fell back to acausal_interpolate: %s", reason
+        )
+        algorithm = DepthAlgorithm.ACAUSAL_INTERP
+        depth, vertical_velocity = r_interp.interpolate(depth_raw, freq)
+        params = {**r_interp.params(freq), "fallback_from": "pitch_fused", "reason": reason}
+    elif algorithm == DepthAlgorithm.ACAUSAL_INTERP:
         depth, vertical_velocity = r_interp.interpolate(depth_raw, freq)
         params = r_interp.params(freq)
     elif algorithm in (DepthAlgorithm.CAUSAL_SAMPLE_HOLD, DepthAlgorithm.OFF):
@@ -76,6 +98,38 @@ def estimate_depth(
         algorithm_used=algorithm,
         params=params,
     )
+
+
+def _pitch_fused(
+    cfg: DepthConfig,
+    t: ArrayLike | None,
+    depth_raw: ArrayLike,
+    pitch_rad: ArrayLike | None,
+    speed_prior: float | None,
+    freq: float,
+) -> tuple[pitch_fused.FusedDepth | None, str]:
+    """The fused estimate, or None and the reason the inputs cannot support it."""
+    depth = np.asarray(depth_raw, dtype=np.float64)
+    if pitch_rad is None:
+        return None, "no pitch"
+    pitch = np.asarray(pitch_rad, dtype=np.float64)
+    if len(pitch) != len(depth) or not np.isfinite(pitch).any():
+        return None, "no pitch for the records"
+    pf = cfg.pitch_fused
+    prior = pf.speed_prior_m_s if pf.speed_prior_m_s is not None else speed_prior
+    if prior is None or not prior > 0:
+        return None, "no speed prior"
+    readings = pitch_fused.find_readings(depth, pf.depth_readings, freq)
+    if len(readings.value) < 2:
+        return None, f"{len(readings.value)} depth readings"
+    times = pitch_fused.record_times(t, len(depth), freq)
+    corr = pitch_fused.pitch_depth_corr(readings, pitch, times)
+    if corr < pitch_fused.MIN_PITCH_DEPTH_CORR:
+        return None, (
+            f"depth change follows +sin(pitch) (correlation {corr:+.2f} with -sin(pitch)); "
+            "check calibration.sensor_signs and mount_yaw_deg"
+        )
+    return pitch_fused.estimate(pf, t, depth, pitch, prior, freq, readings, corr), ""
 
 
 __all__ = ["RAW_DEPTH_PARAMS", "DepthResult", "estimate_depth"]

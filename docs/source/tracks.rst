@@ -161,7 +161,8 @@ step is recorded as failed with the error. The export still completes.
 
 **Vertical current.** When the parent has a vertical velocity (NECOFS's ``ww``, the upward
 velocity in z), it is sampled with :math:`(u, v)` and exported as ``current_up_m_s``. It does
-not move the track: the depth is measured, not dead-reckoned. It is there to read beside the
+not move the track: the depth comes from the pressure sensor (with ``pitch_fused``, from the
+sensor and the animal's pitch), not from the currents. It is there to read beside the
 animal's own climb and descent. Along RED001 it is about 0.1 cm/s at the median and 0.5 cm/s at
 most, against a horizontal current of about 7 cm/s; over the shelf break the model reaches a
 few cm/s. The ``current_correction`` step records ``vertical`` (whether the parent had one).
@@ -319,8 +320,8 @@ them:
    * - ``current_up_m_s``
      - m/s
      - Upward current at the animal's depth, at sample time, from the parent model's vertical
-       velocity. Shown, not applied: the depth comes from the pressure sensor. Present only when
-       the parent has one (NECOFS; not HYCOM); NaN where a sample has none
+       velocity. Shown, not applied to the track or the depth. Present only when the parent has
+       one (NECOFS; not HYCOM); NaN where a sample has none
    * - ``current_missing``
      - flag
      - 1 if a missing forcing sample (still water) was used since the previous output sample
@@ -328,6 +329,19 @@ them:
      - m/s
      - Through-water speed used by dead reckoning, before placement. A fix-pinned track scales
        it by the placement step's ``scale``. Present whenever the run has a heading
+   * - ``depth_rate_m_s``
+     - m/s
+     - Rate of depth change, positive descending, at sample time: the output CSV's
+       ``vertical_velocity`` (meters per record, as the R script writes it) times the record
+       rate. Present when the run estimated depth (``acausal_interpolate`` or ``pitch_fused``)
+   * - ``speed_from_depth_m_s``
+     - m/s
+     - Swim speed along the body axis that the ``pitch_fused`` depth filter estimated from depth
+       change and pitch, at sample time; it relaxes toward its prior while the animal swims
+       level. ``pitch_fused`` only; dead reckoning does not use it
+   * - ``depth_sigma_m``
+     - m
+     - Standard deviation of the ``pitch_fused`` depth, at sample time. ``pitch_fused`` only
    * - ``temperature_c``
      - degC
      - Water temperature from the tag's external sensor (``temperature_c`` in a standard export,
