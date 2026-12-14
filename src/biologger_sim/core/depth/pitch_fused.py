@@ -24,20 +24,21 @@ of 0 m (the tag at the surface) only says the animal is between 0 m and ``step``
 skipped while the prediction lies there and otherwise read as ``step / 2``. Depth is kept at
 0 m or deeper.
 
-The filter steps every ``step_s`` seconds (a whole number of records) to keep the Python loop
-short; within a step, depth follows each record's pitch at the step's speed and offset, plus
-a linear term that meets the smoothed state at both ends.
+The filter steps every ``step_s`` seconds (a whole number of records), storing 72 bytes of
+filtered state per step for the backward pass; within a step, depth follows each record's
+pitch at the step's speed and offset, plus a linear term that meets the smoothed state at
+both ends. The forward and backward loops are compiled with numba.
 """
 
 from __future__ import annotations
 
 import itertools
 import math
-from array import array
 from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
+from numba import njit
 from numpy.typing import ArrayLike, NDArray
 
 from biologger_sim.core.types import DepthReadings, DepthSmoother, PitchFusedConfig
@@ -87,13 +88,6 @@ class FusedDepth:
     speed_m_s: NDArray[np.float64]
     depth_sigma_m: NDArray[np.float64]
     params: dict[str, Any]
-
-
-def _floats(a: NDArray[np.float64]) -> array:  # type: ignore[type-arg]
-    """A float64 array as an array('d'): Python floats when read, 8 bytes each when stored."""
-    out = array("d")
-    out.frombytes(np.ascontiguousarray(a, dtype=np.float64).tobytes())
-    return out
 
 
 def _quantum(values: NDArray[np.float64]) -> float:
@@ -267,74 +261,30 @@ def estimate(
     tau = cfg.speed_tau_s
     surface = cfg.surface_censor
 
-    # Filtered states and covariances (upper triangle), one per step, for the backward pass.
-    fx = [array("d") for _ in range(3)]
-    fp = [array("d") for _ in range(6)]
-
-    d = float(readings.value[0]) if len(readings.value) else 0.0
-    s = s_prior
-    b = 0.0
-    p00, p01, p02 = r_var, 0.0, 0.0
-    p11, p12 = SPEED_SIGMA0_M_S**2, 0.0
-    p22 = math.radians(PITCH_OFFSET_SIGMA0_DEG) ** 2
-    ri = 0
-    n_r = len(r_step)
-    r_step_l = r_step.tolist()
-    r_val_l = readings.value.tolist()
-    n_updates = n_skipped = 0
-    for j, (dt, tm, th) in enumerate(
-        zip(_floats(step_dt), _floats(step_motion), _floats(step_pitch), strict=True)
-    ):
-        # Predict through step j.
-        a = th + b
-        sa, ca = math.sin(a), math.cos(a)
-        f01 = -sa * tm
-        f02 = -s * ca * tm
-        al = math.exp(-dt / tau)
-        d = d - s * sa * tm
-        s = s_prior + (s - s_prior) * al
-        r00 = p00 + f01 * p01 + f02 * p02
-        r01 = p01 + f01 * p11 + f02 * p12
-        r02 = p02 + f01 * p12 + f02 * p22
-        p00 = r00 + f01 * r01 + f02 * r02 + qd2 * dt
-        p01 = al * r01
-        p02 = r02
-        p11 = al * al * p11 + qs2 * dt
-        p12 = al * p12
-        p22 = p22 + qb2 * dt
-        # Correct with each reading in step j.
-        while ri < n_r and r_step_l[ri] == j:
-            z = r_val_l[ri]
-            ri += 1
-            if surface and z <= SURFACE_READING_M:
-                if 0.0 <= d < step_m:
-                    n_skipped += 1
-                    continue
-                z = 0.5 * step_m
-            sv = p00 + r_var
-            k0, k1, k2 = p00 / sv, p01 / sv, p02 / sv
-            y = z - d
-            d += k0 * y
-            s += k1 * y
-            b += k2 * y
-            p11 -= p01 * p01 / sv
-            p12 -= p01 * p02 / sv
-            p22 -= p02 * p02 / sv
-            p01 -= p00 * p01 / sv
-            p02 -= p00 * p02 / sv
-            p00 -= p00 * p00 / sv
-            n_updates += 1
-        d = max(d, 0.0)
-        s = max(s, MIN_SPEED_M_S)
-        for arr, v in zip(fx, (d, s, b), strict=True):
-            arr.append(v)
-        for arr, v in zip(fp, (p00, p01, p02, p11, p12, p22), strict=True):
-            arr.append(v)
-
-    out = (fx[0], fx[1], fx[2], fp[0])
+    d0 = float(readings.value[0]) if len(readings.value) else 0.0
+    fx, fp, n_updates, n_skipped = _forward(
+        step_dt,
+        step_motion,
+        step_pitch,
+        r_step,
+        np.ascontiguousarray(readings.value, dtype=np.float64),
+        s_prior,
+        tau,
+        qd2,
+        qs2,
+        qb2,
+        r_var,
+        step_m,
+        surface,
+        d0,
+    )
     if cfg.smoother == DepthSmoother.RTS:
-        out = _rts(fx, fp, step_dt, step_motion, step_pitch, s_prior, tau, qd2, qs2, qb2)
-    sd, ss, sb, ps00 = (np.frombuffer(a, dtype=np.float64).copy() for a in out)
+        sd, ss, sb, ps00 = _rts(
+            fx, fp, step_dt, step_motion, step_pitch, s_prior, tau, qd2, qs2, qb2
+        )
+    else:
+        sd, ss, sb, ps00 = fx[0], fx[1], fx[2], fp[0]
+    del fx, fp
     np.maximum(sd, 0.0, out=sd)
     np.maximum(ss, MIN_SPEED_M_S, out=ss)
 
@@ -344,8 +294,8 @@ def estimate(
         "depth_readings": readings.source,
         "n_readings": len(readings.value),
         "pitch_depth_corr": None if corr is None or math.isnan(corr) else round(corr, 3),
-        "n_updates": n_updates,
-        "n_surface_skipped": n_skipped,
+        "n_updates": int(n_updates),
+        "n_surface_skipped": int(n_skipped),
         "sensor_step_m": round(step_m, 4),
         "measurement_sigma_m": round(math.sqrt(r_var), 4),
         "speed_prior_m_s": s_prior,
@@ -364,9 +314,95 @@ def estimate(
     return FusedDepth(depth, rate, speed, sigma, params)
 
 
+@njit(cache=True)  # type: ignore[misc]
+def _forward(
+    step_dt: NDArray[np.float64],
+    step_motion: NDArray[np.float64],
+    step_pitch: NDArray[np.float64],
+    r_step: NDArray[np.int64],
+    r_val: NDArray[np.float64],
+    s_prior: float,
+    tau: float,
+    qd2: float,
+    qs2: float,
+    qb2: float,
+    r_var: float,
+    step_m: float,
+    surface: bool,
+    d0: float,
+) -> tuple[NDArray[np.float64], NDArray[np.float64], int, int]:
+    """Forward EKF pass over the filter steps (compiled with numba).
+
+    Returns the filtered states (rows: depth, speed, pitch offset), the filtered covariances
+    (rows: upper triangle 00, 01, 02, 11, 12, 22), and the counts of updates and of surface
+    readings skipped. ``r_step`` holds each reading's step, in step order.
+    """
+    n = len(step_dt)
+    fx = np.empty((3, n))
+    fp = np.empty((6, n))
+    d = d0
+    s = s_prior
+    b = 0.0
+    p00, p01, p02 = r_var, 0.0, 0.0
+    p11, p12 = SPEED_SIGMA0_M_S**2, 0.0
+    p22 = math.radians(PITCH_OFFSET_SIGMA0_DEG) ** 2
+    ri = 0
+    n_r = len(r_step)
+    n_updates = 0
+    n_skipped = 0
+    for j in range(n):
+        dt, tm, th = step_dt[j], step_motion[j], step_pitch[j]
+        # Predict through step j.
+        a = th + b
+        sa, ca = math.sin(a), math.cos(a)
+        f01 = -sa * tm
+        f02 = -s * ca * tm
+        al = math.exp(-dt / tau)
+        d = d - s * sa * tm
+        s = s_prior + (s - s_prior) * al
+        r00 = p00 + f01 * p01 + f02 * p02
+        r01 = p01 + f01 * p11 + f02 * p12
+        r02 = p02 + f01 * p12 + f02 * p22
+        p00 = r00 + f01 * r01 + f02 * r02 + qd2 * dt
+        p01 = al * r01
+        p02 = r02
+        p11 = al * al * p11 + qs2 * dt
+        p12 = al * p12
+        p22 = p22 + qb2 * dt
+        # Correct with each reading in step j.
+        while ri < n_r and r_step[ri] == j:
+            z = r_val[ri]
+            ri += 1
+            if surface and z <= SURFACE_READING_M:
+                if d >= 0.0 and d < step_m:
+                    n_skipped += 1
+                    continue
+                z = 0.5 * step_m
+            sv = p00 + r_var
+            k0, k1, k2 = p00 / sv, p01 / sv, p02 / sv
+            y = z - d
+            d += k0 * y
+            s += k1 * y
+            b += k2 * y
+            p11 -= p01 * p01 / sv
+            p12 -= p01 * p02 / sv
+            p22 -= p02 * p02 / sv
+            p01 -= p00 * p01 / sv
+            p02 -= p00 * p02 / sv
+            p00 -= p00 * p00 / sv
+            n_updates += 1
+        d = max(d, 0.0)
+        s = max(s, MIN_SPEED_M_S)
+        fx[0, j], fx[1, j], fx[2, j] = d, s, b
+        fp[0, j], fp[1, j], fp[2, j] = p00, p01, p02
+        fp[3, j], fp[4, j], fp[5, j] = p11, p12, p22
+    return fx, fp, n_updates, n_skipped
+
+
+@njit(cache=True)  # type: ignore[misc]
 def _rts(
-    fx: list[array],  # type: ignore[type-arg]
-    fp: list[array],  # type: ignore[type-arg]
+    fx: NDArray[np.float64],
+    fp: NDArray[np.float64],
     step_dt: NDArray[np.float64],
     step_motion: NDArray[np.float64],
     step_pitch: NDArray[np.float64],
@@ -375,25 +411,26 @@ def _rts(
     qd2: float,
     qs2: float,
     qb2: float,
-) -> tuple[array, array, array, array]:  # type: ignore[type-arg]
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
     """Rauch-Tung-Striebel pass over the filtered states ``fx`` and covariances ``fp``.
 
     Returns the smoothed depth, speed, pitch offset and depth variance per step. The
     prediction from step k to k + 1 is recomputed from the filtered state of step k, so only
-    filtered states are stored.
+    filtered states are stored. Compiled with numba.
     """
-    xd, xsp, xb = fx
-    q = fp  # filtered P, upper triangle
-    dts, tms, ths = _floats(step_dt), _floats(step_motion), _floats(step_pitch)
-    n = len(xd)
-    out_d, out_s, out_b = array("d", xd), array("d", xsp), array("d", xb)
-    out_p00 = array("d", q[0])
+    n = fx.shape[1]
+    out_d = fx[0].copy()
+    out_s = fx[1].copy()
+    out_b = fx[2].copy()
+    out_p00 = fp[0].copy()
     # Smoothed covariance of step k + 1 (upper triangle).
-    m00, m01, m02, m11, m12, m22 = (q[i][n - 1] for i in range(6))
+    m00, m01, m02 = fp[0, n - 1], fp[1, n - 1], fp[2, n - 1]
+    m11, m12, m22 = fp[3, n - 1], fp[4, n - 1], fp[5, n - 1]
     for k in range(n - 2, -1, -1):
-        d, s, b = xd[k], xsp[k], xb[k]
-        p00, p01, p02, p11, p12, p22 = (q[i][k] for i in range(6))
-        dt, tm, th = dts[k + 1], tms[k + 1], ths[k + 1]
+        d, s, b = fx[0, k], fx[1, k], fx[2, k]
+        p00, p01, p02 = fp[0, k], fp[1, k], fp[2, k]
+        p11, p12, p22 = fp[3, k], fp[4, k], fp[5, k]
+        dt, tm, th = step_dt[k + 1], step_motion[k + 1], step_pitch[k + 1]
         a = th + b
         sa, ca = math.sin(a), math.cos(a)
         f01 = -sa * tm
