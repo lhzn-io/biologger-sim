@@ -55,6 +55,12 @@ SURFACE_READING_M = 1e-6
 # opposite sign to the depth change (a wrong sensor_signs or mount_yaw_deg) and the filter
 # is not run.
 MIN_PITCH_DEPTH_CORR = -0.2
+# auto takes the column as raw readings when at most this share of its records hold a value;
+# a denser column is interpolated between readings, whatever few NaN it has.
+RAW_MAX_FILLED_SHARE = 0.5
+# A median pitch offset (deg) beyond this means the motion model does not fit the readings,
+# and the filter's result is not used.
+MAX_PITCH_OFFSET_DEG = 20.0
 # The window (s) over which that depth rate is measured: long enough that one sensor step is
 # small against the depth change.
 CORR_WINDOW_S = 10.0
@@ -118,13 +124,18 @@ def slope_change_readings(
     steady climb or descent) holds readings that make no break, so it gets one reading per
     interval along its line. Breaks fall on a subset of the readings, so the interval is the
     10th percentile of the break spacings; with fewer than 10 breaks it is 1 s (``freq``
-    records).
+    records). NaN records are bridged linearly for the search (held at the ends), and no
+    reading is kept on a NaN record.
     """
     d = np.asarray(depth, dtype=np.float64)
     n = len(d)
     empty = np.zeros(0)
-    if n < 5 or not np.isfinite(d).all():
+    missing = np.isnan(d)
+    if n < 5 or (~missing).sum() < 2:
         return Readings(empty, empty, 0.0, DepthReadings.SLOPE_CHANGES.value)
+    if missing.any():
+        idx = np.arange(n)
+        d = np.where(missing, np.interp(idx, idx[~missing], d[~missing]), d)
     k = np.flatnonzero(np.abs(np.diff(d, 2)) > tol_m) + 1
     k = k[np.diff(k, prepend=-10) > 2]  # one break per reading; a reading between records
     k = k[(k >= 2) & (k <= n - 3)]  # makes a pair
@@ -156,14 +167,22 @@ def slope_change_readings(
             value = np.concatenate([value, np.interp(extra, np.arange(n), d)])
             order = np.argsort(pos, kind="stable")
             pos, value = pos[order], value[order]
+    if missing.any():
+        on_record = ~missing[np.clip(np.round(pos).astype(np.int64), 0, n - 1)]
+        pos, value = pos[on_record], value[on_record]
     return Readings(pos, value, step, DepthReadings.SLOPE_CHANGES.value)
 
 
 def find_readings(depth: ArrayLike, mode: DepthReadings, freq: float) -> Readings:
-    """Readings by ``mode``; ``auto`` is ``raw`` when the column has NaN gaps."""
+    """Readings by ``mode``.
+
+    ``auto`` is ``raw`` when at most half the records hold a value (the column is NaN between
+    readings), else ``slope_changes``.
+    """
     d = np.asarray(depth, dtype=np.float64)
     if mode == DepthReadings.AUTO:
-        mode = DepthReadings.RAW if np.isnan(d).any() else DepthReadings.SLOPE_CHANGES
+        filled = float(np.isfinite(d).mean()) if len(d) else 0.0
+        mode = DepthReadings.RAW if filled <= RAW_MAX_FILLED_SHARE else DepthReadings.SLOPE_CHANGES
     if mode == DepthReadings.RAW:
         return raw_readings(d)
     return slope_change_readings(d, freq)

@@ -250,7 +250,7 @@ class DepthReadings(str, Enum):
 
     RAW: records with a depth value, where the column is NaN between readings.
     SLOPE_CHANGES: slope breaks, for a column already interpolated between readings.
-    AUTO: RAW when the column has NaN gaps, else SLOPE_CHANGES.
+    AUTO: RAW when at most half the records hold a value, else SLOPE_CHANGES.
     """
 
     AUTO = "auto"

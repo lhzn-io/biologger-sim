@@ -57,8 +57,9 @@ def estimate_depth(
     speed (m/s); ``freq`` is the record rate (Hz). The R recipe uses only ``depth_raw`` and
     ``freq``. ``causal_sample_hold`` and ``off`` return the raw depth with zero vertical
     velocity, as lab mode has always written them. ``pitch_fused`` falls back to the R recipe
-    when it has no pitch for every record, no speed prior, fewer than two readings or a pitch
-    whose sign disagrees with the depth change; the result then names ``acausal_interpolate``,
+    when it has no pitch for every record, no speed prior, fewer than two readings, a pitch
+    whose sign disagrees with the depth change, or a median pitch offset beyond
+    ``pitch_fused.MAX_PITCH_OFFSET_DEG``; the result then names ``acausal_interpolate``,
     its params give the reason and a warning is logged.
     """
     algorithm = DepthAlgorithm(cfg.algorithm)
@@ -129,7 +130,15 @@ def _pitch_fused(
             f"depth change follows +sin(pitch) (correlation {corr:+.2f} with -sin(pitch)); "
             "check calibration.sensor_signs and mount_yaw_deg"
         )
-    return pitch_fused.estimate(pf, t, depth, pitch, prior, freq, readings, corr), ""
+    fused = pitch_fused.estimate(pf, t, depth, pitch, prior, freq, readings, corr)
+    offset = fused.params["pitch_offset_deg_median"]
+    if not abs(offset) <= pitch_fused.MAX_PITCH_OFFSET_DEG:
+        return None, (
+            f"median pitch offset {offset:+.1f} deg is beyond "
+            f"{pitch_fused.MAX_PITCH_OFFSET_DEG:.0f} deg; the motion model does not fit the "
+            "readings"
+        )
+    return fused, ""
 
 
 __all__ = ["RAW_DEPTH_PARAMS", "DepthResult", "estimate_depth"]

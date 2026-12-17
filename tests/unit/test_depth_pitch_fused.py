@@ -9,6 +9,7 @@ The synthetic animal swims at 0.6 m/s with a tag pitched 3 deg nose-down against
 interpolated to 50 Hz (or NaN between them, as the R-era exports).
 """
 
+import dataclasses
 import math
 import warnings
 from pathlib import Path
@@ -193,6 +194,37 @@ class TestReadings:
         interpolated = pitch_fused.find_readings(dive.interpolated, DepthReadings.AUTO, FREQ)
         assert interpolated.source == "slope_changes"
 
+    def test_auto_picks_slope_changes_for_a_few_nan(self, dive: Dive) -> None:
+        # An interpolated column with NaN on its first records (WHOI.001_20260728 has 176 of
+        # 37.4 M) is not a raw column: every other record would count as a reading.
+        column = dive.interpolated.copy()
+        column[:176] = np.nan
+        r = pitch_fused.find_readings(column, DepthReadings.AUTO, FREQ)
+        assert r.source == "slope_changes"
+        assert r.step_m == pytest.approx(1.0)
+        assert len(r.pos) < 1.5 * SECONDS
+        assert r.pos.min() >= 175.5
+        reading_pos = dive.reading_t * FREQ
+        assert np.abs(r.value - np.interp(r.pos, reading_pos, dive.reading_v)).max() < 1e-9
+
+    def test_slope_changes_keep_no_reading_in_a_gap(self, dive: Dive) -> None:
+        column = dive.interpolated.copy()
+        gap = (dive.t >= 400) & (dive.t < 430)
+        column[gap] = np.nan
+        r = pitch_fused.slope_change_readings(column, FREQ)
+        inside = (r.pos > 400 * FREQ + 0.5) & (r.pos < 430 * FREQ - 1.5)
+        assert not inside.any()
+        assert len(r.pos) > 0.9 * (SECONDS - 30)
+
+    def test_fused_depth_with_a_few_nan(self, dive: Dive) -> None:
+        column = dive.interpolated.copy()
+        column[:176] = np.nan
+        r = dive.run(column)
+        assert r.algorithm_used == DepthAlgorithm.PITCH_FUSED
+        assert r.params["depth_readings"] == "slope_changes"
+        assert abs(r.params["pitch_offset_deg_median"]) < 5.0
+        assert _rmse(r.depth[200:], dive.truth[200:]) < 0.15
+
 
 class TestSurface:
     def test_shallow_swimming_is_not_pinned_at_zero(self) -> None:
@@ -260,6 +292,20 @@ class TestFallback:
         cfg = DepthConfig(algorithm=DepthAlgorithm.PITCH_FUSED)
         r = estimate_depth(cfg, dive.t, dive.interpolated, -dive.pitch, PRIOR, FREQ)
         self._check(r, "sensor_signs")
+
+    def test_pitch_offset_beyond_the_limit(
+        self, dive: Dive, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        real = pitch_fused.estimate
+
+        def drifted(*args: Any, **kwargs: Any) -> Any:
+            r = real(*args, **kwargs)
+            return dataclasses.replace(r, params={**r.params, "pitch_offset_deg_median": -2514.8})
+
+        monkeypatch.setattr(pitch_fused, "estimate", drifted)
+        cfg = DepthConfig(algorithm=DepthAlgorithm.PITCH_FUSED)
+        r = estimate_depth(cfg, dive.t, dive.interpolated, dive.pitch, PRIOR, FREQ)
+        self._check(r, "median pitch offset -2514.8 deg")
 
     def test_fallback_matches_the_r_recipe(self, dive: Dive) -> None:
         cfg = DepthConfig(algorithm=DepthAlgorithm.PITCH_FUSED)

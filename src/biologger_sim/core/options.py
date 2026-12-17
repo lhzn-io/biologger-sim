@@ -143,7 +143,7 @@ OPTIONS: tuple[Option, ...] = (
         "depth_estimation.pitch_fused.depth_readings",
         "pitch_fused only: where the readings are. raw takes the records with a depth value; "
         "slope_changes recovers them from a column interpolated between readings; auto picks "
-        "raw when the column has gaps.",
+        "raw when at most half the records hold a value.",
         (LAB,),
         r_note="R: not used",
     ),

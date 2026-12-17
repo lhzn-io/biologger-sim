@@ -383,6 +383,9 @@ offset (the tag's mounting error and the angle of attack); the speed relaxes tow
 - Readings: ``raw`` takes the records that hold a depth value (the column is NaN between
   readings); ``slope_changes`` recovers the readings from a column already interpolated
   between them, as the slope breaks plus one reading per interval along straight runs.
+  ``auto`` (the default) picks ``raw`` when at most half the records hold a value, else
+  ``slope_changes``, which skips any records left NaN (WHOI.001_20260728 has 176 at its
+  start).
 - A reading's variance is ``step^2 / 12 + sigma_sensor_m^2``, with ``step`` measured from the
   readings. With ``surface_censor``, a 0 m reading only says the animal is shallower than one
   step.
@@ -392,8 +395,9 @@ offset (the tag's mounting error and the angle of attack); the speed relaxes tow
   pitch offset, and ``pitch_depth_corr``: the correlation, over 10 s windows, of the readings'
   depth rate with -sin(pitch), positive when the pitch has this package's sign (nose up
   positive).
-- Fallback: with no pitch, no speed prior, fewer than two readings, or ``pitch_depth_corr``
-  below -0.2 (a pitch of the wrong sign, from ``sensor_signs`` or ``mount_yaw_deg``), the run
+- Fallback: with no pitch, no speed prior, fewer than two readings, ``pitch_depth_corr``
+  below -0.2 (a pitch of the wrong sign, from ``sensor_signs`` or ``mount_yaw_deg``), or a
+  median pitch offset beyond 20 deg (the motion model does not fit the readings), the run
   uses ``acausal_interpolate``, logs a warning and records the reason in the ``depth`` step.
 
 On a synthetic yo-yo diver (0.6 m/s, readings once a second on a 1 m grid) the fused depth
