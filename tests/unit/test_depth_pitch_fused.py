@@ -359,11 +359,18 @@ STABLE_CSV = DATA / "stable_period" / "RED001_20220812_19A0564_stable_period.csv
 LAB_FREQ = 16
 
 
-def _lab_run(signs: SensorSigns) -> tuple[pd.DataFrame, PostFactoProcessor]:
+def _load_stable() -> pd.DataFrame:
     if not STABLE_CSV.exists():
         pytest.skip(f"Input file not found: {STABLE_CSV}")
-    df = load_and_filter_data(STABLE_CSV, DATA / "biologger_meta.csv", "RED001_20220812")
-    df = apply_sensor_signs(df, signs)
+    return load_and_filter_data(STABLE_CSV, DATA / "biologger_meta.csv", "RED001_20220812")
+
+
+def _lab_run(
+    signs: SensorSigns, depth: np.ndarray | None = None
+) -> tuple[pd.DataFrame, PostFactoProcessor]:
+    df = apply_sensor_signs(_load_stable(), signs)
+    if depth is not None:
+        df["Depth"] = depth
     processor = PostFactoProcessor(
         filt_len=48,
         freq=LAB_FREQ,
@@ -427,6 +434,67 @@ class TestLab:
         assert step["method"] == "acausal_interpolate"
         assert "sensor_signs" in step["params"]["reason"]
         assert "speed_from_depth_m_s" not in out
+
+
+# The same stable period recast in the 2026 depth format: readings every other second,
+# requantized to a 1 m grid, linearly interpolated to every record, and the first 176
+# records NaN (WHOI.001_20260728 starts that way). The odd-second readings, at their
+# original 0.5 m resolution, are held out to score the depth.
+BLANK_RECORDS = 176
+
+
+@dataclasses.dataclass
+class Recast:
+    out: pd.DataFrame
+    processor: PostFactoProcessor
+    column: np.ndarray
+    original: np.ndarray
+    held: np.ndarray
+
+
+@pytest.fixture(scope="module")
+def recast() -> Recast:
+    original = _load_stable()["Depth"].to_numpy(np.float64)
+    pos = pitch_fused.raw_readings(original).pos.astype(int)
+    kept, held = pos[::2], pos[1::2]
+    column = np.interp(np.arange(len(original)), kept, np.round(original[kept]))
+    column[:BLANK_RECORDS] = np.nan
+    out, processor = _lab_run(SensorSigns.NEGATED, column)
+    return Recast(out, processor, column, original, held)
+
+
+class TestLab2026Format:
+    def test_readings_from_slope_changes(self, recast: Recast) -> None:
+        step = _depth_step(recast.processor)
+        assert step["method"] == "pitch_fused" and step["status"] == "applied"
+        assert step["params"]["depth_readings"] == "slope_changes"
+        assert step["params"]["sensor_step_m"] == 1.0
+        # One reading per kept second, less those in the NaN records.
+        assert 550 < step["params"]["n_readings"] <= len(recast.held)
+
+    def test_speed_and_offset(self, recast: Recast) -> None:
+        result = recast.processor.depth_result
+        assert result is not None and result.algorithm_used == DepthAlgorithm.PITCH_FUSED
+        # As from the R-era column (0.53 m/s by least squares). On WHOI.001_20260728, with
+        # every record counted as a reading, the offset drifted to thousands of degrees.
+        assert 0.4 < result.params["speed_m_s_median"] < 0.7
+        assert abs(result.params["pitch_offset_deg_median"]) < 5.0
+
+    def test_depth_beats_interpolation_at_held_out_readings(self, recast: Recast) -> None:
+        fused = recast.out["Depth"].to_numpy(np.float64)
+        assert np.isfinite(fused).all() and (fused >= 0).all()
+        interp = estimate_depth(
+            DepthConfig(algorithm=DepthAlgorithm.ACAUSAL_INTERP),
+            np.arange(len(recast.column)) / LAB_FREQ,
+            recast.column,
+            None,
+            1.0,
+            LAB_FREQ,
+        ).depth
+        truth = recast.original[recast.held]
+        fused_rmse = _rmse(fused[recast.held], truth)
+        # 0.37 m against 0.43 m when written.
+        assert fused_rmse < _rmse(interp[recast.held], truth) - 0.03
 
 
 class TestBundle:
