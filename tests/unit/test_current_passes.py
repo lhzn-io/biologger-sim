@@ -25,7 +25,7 @@ FIXES = GeoReference(start=START, end=GeoFix(T0 + 3500.0, _END_LAT, _END_LON))
 
 def _east_m(lon: np.ndarray) -> np.ndarray:
     lon_m = EARTH_RADIUS_M * math.cos(math.radians(START.lat))
-    return np.radians(np.asarray(lon) - START.lon) * lon_m
+    return np.asarray(np.radians(np.asarray(lon) - START.lon) * lon_m)
 
 
 class FieldSampler:

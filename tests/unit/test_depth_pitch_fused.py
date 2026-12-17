@@ -59,7 +59,7 @@ def _pitch_true(t: np.ndarray) -> np.ndarray:
 
 
 def _quantize(depth: np.ndarray) -> np.ndarray:
-    return np.round(depth - 0.25) + 0.25
+    return np.asarray(np.round(depth - 0.25) + 0.25)
 
 
 class Dive:
@@ -340,7 +340,7 @@ def _lab_run(signs: SensorSigns) -> tuple[pd.DataFrame, PostFactoProcessor]:
 def _depth_step(processor: PostFactoProcessor) -> dict[str, Any]:
     record = processor.provenance_record()
     provenance.validate(record["pipeline"], record["metrics"])
-    return next(s for s in record["pipeline"] if s["step"] == "depth")
+    return dict(next(s for s in record["pipeline"] if s["step"] == "depth"))
 
 
 @pytest.fixture(scope="module")
