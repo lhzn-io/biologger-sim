@@ -98,5 +98,8 @@ I/O & Streams
    :undoc-members:
    :show-inheritance:
 
+.. automodule:: biologger_sim.io.bundle_diff
+   :members: diff_bundles, problems, bundle_dir, BundleDiff, ColumnDiff
+
 .. automodule:: biologger_sim.io.current_field
    :members: add_current_field, build_field, write_field, forcingkit_fetch
