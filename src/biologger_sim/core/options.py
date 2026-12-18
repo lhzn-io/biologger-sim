@@ -142,8 +142,10 @@ OPTIONS: tuple[Option, ...] = (
     Option(
         "depth_estimation.pitch_fused.depth_readings",
         "pitch_fused only: where the readings are. raw takes the records with a depth value; "
+        "held takes the start of each run of equal values (sample-and-hold columns); "
         "slope_changes recovers them from a column interpolated between readings; auto picks "
-        "raw when at most half the records hold a value.",
+        "raw when at most half the records hold a value, else held when the value changes "
+        "only every 3 records or more (median), else slope_changes.",
         (LAB,),
         r_note="R: not used",
     ),

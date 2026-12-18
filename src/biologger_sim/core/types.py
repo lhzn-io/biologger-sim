@@ -249,12 +249,16 @@ class DepthReadings(str, Enum):
     """How pitch_fused finds the depth sensor's readings in the depth column.
 
     RAW: records with a depth value, where the column is NaN between readings.
+    HELD: the start of each run of equal values, for a column that holds each reading until
+    the next (sample-and-hold).
     SLOPE_CHANGES: slope breaks, for a column already interpolated between readings.
-    AUTO: RAW when at most half the records hold a value, else SLOPE_CHANGES.
+    AUTO: RAW when at most half the records hold a value; else HELD when the value changes,
+    at the median, only every 3 records or more; else SLOPE_CHANGES.
     """
 
     AUTO = "auto"
     RAW = "raw"
+    HELD = "held"
     SLOPE_CHANGES = "slope_changes"
 
 

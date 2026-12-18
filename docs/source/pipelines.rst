@@ -341,7 +341,7 @@ are required. The ``locked_*`` values have no default.
            algorithm: causal_sample_hold # causal_sample_hold | acausal_interpolate | off
                                          # | pitch_fused (Lab Mode)
            pitch_fused:                  # read only with algorithm: pitch_fused
-             depth_readings: auto        # auto | raw | slope_changes
+             depth_readings: auto        # auto | raw | held | slope_changes
              speed_prior_m_s: null       # null: dead_reckoning.constant_speed_m_s
              speed_tau_s: 120.0          # relaxation time of the speed toward the prior (s)
              q_depth_m: 0.05             # process noise, m per sqrt(s)
@@ -380,12 +380,22 @@ Kalman filter; a Rauch-Tung-Striebel pass then smooths it backward over the whol
 offset (the tag's mounting error and the angle of attack); the speed relaxes toward
 ``speed_prior_m_s`` while the animal swims level and its speed cannot be observed.
 
-- Readings: ``raw`` takes the records that hold a depth value (the column is NaN between
-  readings); ``slope_changes`` recovers the readings from a column already interpolated
-  between them, as the slope breaks plus one reading per interval along straight runs.
-  ``auto`` (the default) picks ``raw`` when at most half the records hold a value, else
-  ``slope_changes``, which skips any records left NaN (WHOI.001_20260728 has 176 at its
-  start).
+- Readings: the depth column comes in three forms, and each has its mode.
+
+  - ``raw``: the records that hold a depth value, for a column NaN between readings (the
+    R-era exports, RED001).
+  - ``held``: the start of each run of equal values, for a column that holds each reading
+    until the next (the 2025 swordfish exports: 25 records per reading at 25 Hz, steps of
+    about 0.04 m). A run spanning several readings gets one reading per reading interval.
+  - ``slope_changes``: the slope breaks plus one reading per interval along straight runs,
+    for a column interpolated between readings (the 2026 swordfish exports).
+
+  ``auto`` (the default) picks ``raw`` when at most half the records hold a value; else
+  ``held`` when the value changes, at the median, only every 3 records or more; else
+  ``slope_changes``. ``held`` and ``slope_changes`` skip any records left NaN
+  (WHOI.001_20260728 has 176 at its start). On a held column ``slope_changes`` finds no
+  slope breaks and no sensor step, so the run falls back (below) rather than read 1 s filler
+  points as exact readings.
 - A reading's variance is ``step^2 / 12 + sigma_sensor_m^2``, with ``step`` measured from the
   readings. With ``surface_censor``, a 0 m reading only says the animal is shallower than one
   step.
@@ -395,7 +405,8 @@ offset (the tag's mounting error and the angle of attack); the speed relaxes tow
   pitch offset, and ``pitch_depth_corr``: the correlation, over 10 s windows, of the readings'
   depth rate with -sin(pitch), positive when the pitch has this package's sign (nose up
   positive).
-- Fallback: with no pitch, no speed prior, fewer than two readings, ``pitch_depth_corr``
+- Fallback: with no pitch, no speed prior, fewer than two readings, ``slope_changes``
+  readings with no sensor step, ``pitch_depth_corr``
   below -0.2 (a pitch of the wrong sign, from ``sensor_signs`` or ``mount_yaw_deg``), or a
   median pitch offset beyond 20 deg (the motion model does not fit the readings), the run
   uses ``acausal_interpolate``, logs a warning and records the reason in the ``depth`` step.

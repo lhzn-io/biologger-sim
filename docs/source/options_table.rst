@@ -89,12 +89,12 @@
      - in use
      - Fit and remove a depth-dependent accelerometer offset.
    * - ``depth_estimation.pitch_fused.depth_readings``
-     - auto, raw, slope_changes
+     - auto, raw, held, slope_changes
      - auto
      - not forced (R: not used)
      - lab
      - in use
-     - pitch_fused only: where the readings are. raw takes the records with a depth value; slope_changes recovers them from a column interpolated between readings; auto picks raw when at most half the records hold a value.
+     - pitch_fused only: where the readings are. raw takes the records with a depth value; held takes the start of each run of equal values (sample-and-hold columns); slope_changes recovers them from a column interpolated between readings; auto picks raw when at most half the records hold a value, else held when the value changes only every 3 records or more (median), else slope_changes.
    * - ``depth_estimation.pitch_fused.surface_censor``
      - true, false
      - true

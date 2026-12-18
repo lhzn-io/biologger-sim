@@ -76,6 +76,11 @@ class Dive:
         self.interpolated = np.interp(self.t, self.reading_t, self.reading_v)
         self.sparse = np.full(len(self.t), np.nan)
         self.sparse[np.round(self.reading_t * FREQ).astype(int)] = self.reading_v
+        # Sample-and-hold (the 2025 swordfish exports): each reading until the next, NaN
+        # before the first; a reading starts on the first record at or after its time.
+        self.reading_rec = np.ceil(self.reading_t * FREQ).astype(int)
+        last = np.searchsorted(self.reading_rec, np.arange(len(self.t)), side="right") - 1
+        self.held = np.where(last >= 0, self.reading_v[np.maximum(last, 0)], np.nan)
 
     def run(self, column: np.ndarray, **cfg: Any) -> Any:
         depth_cfg = DepthConfig.model_validate({"algorithm": "pitch_fused", "pitch_fused": cfg})
@@ -193,6 +198,52 @@ class TestReadings:
         assert auto.source == "raw"
         interpolated = pitch_fused.find_readings(dive.interpolated, DepthReadings.AUTO, FREQ)
         assert interpolated.source == "slope_changes"
+        held = pitch_fused.find_readings(dive.held, DepthReadings.AUTO, FREQ)
+        assert held.source == "held"
+
+    def test_median_run_tells_held_from_interpolated(self, dive: Dive) -> None:
+        # A 1 m step against a 0.6 m/s swimmer: most readings repeat the one before, so
+        # the median run spans several readings.
+        assert pitch_fused.median_run(dive.held) >= FREQ
+        assert pitch_fused.median_run(dive.interpolated) == 1.0
+
+    def test_held_readings_recover_the_readings(self, dive: Dive) -> None:
+        r = pitch_fused.held_readings(dive.held, FREQ)
+        assert r.source == "held"
+        assert r.step_m == pytest.approx(1.0)
+        # Every generated reading is found, at its record and value, including those that
+        # repeat the one before (a run spanning several readings).
+        found = dict(zip(r.pos.astype(int).tolist(), r.value.tolist(), strict=True))
+        for rec, value in zip(dive.reading_rec.tolist(), dive.reading_v.tolist(), strict=True):
+            assert found[rec] == value
+        # At most one extra, on the hold that runs past the last reading to the record end.
+        assert len(r.pos) - len(dive.reading_rec) <= 1
+        repeats = int((np.diff(dive.reading_v) == 0).sum())
+        assert repeats > 100  # the test covers runs spanning several readings
+
+    def test_held_readings_skip_nan(self, dive: Dive) -> None:
+        column = dive.held.copy()
+        gap = (dive.t >= 400) & (dive.t < 430)
+        column[gap] = np.nan
+        r = pitch_fused.held_readings(column, FREQ)
+        assert np.isfinite(r.value).all()
+        assert not ((r.pos >= 400 * FREQ) & (r.pos < 430 * FREQ)).any()
+        assert len(r.pos) > 0.95 * (SECONDS - 30)
+
+    def test_fused_depth_from_a_held_column(self, dive: Dive) -> None:
+        r = dive.run(dive.held)
+        assert r.algorithm_used == DepthAlgorithm.PITCH_FUSED
+        assert r.params["depth_readings"] == "held"
+        assert r.params["sensor_step_m"] == pytest.approx(1.0)
+        assert r.params["speed_m_s_median"] == pytest.approx(SPEED, rel=0.1)
+        assert r.params["pitch_offset_deg_median"] == pytest.approx(OFFSET_DEG, abs=2.0)
+        start = int(dive.reading_rec[0])
+        acausal = DepthConfig(algorithm=DepthAlgorithm.ACAUSAL_INTERP)
+        interp = estimate_depth(acausal, dive.t, dive.held, None, PRIOR, FREQ)
+        fused_rmse = _rmse(r.depth[start:], dive.truth[start:])
+        assert fused_rmse < 0.15
+        # 0.09 m against 0.17 m when written.
+        assert fused_rmse < 0.6 * _rmse(interp.depth[start:], dive.truth[start:])
 
     def test_auto_picks_slope_changes_for_a_few_nan(self, dive: Dive) -> None:
         # An interpolated column with NaN on its first records (WHOI.001_20260728 has 176 of
@@ -287,6 +338,12 @@ class TestFallback:
         cfg = DepthConfig(algorithm=DepthAlgorithm.PITCH_FUSED)
         r = estimate_depth(cfg, None, column, np.zeros(100), PRIOR, FREQ)
         self._check(r, "1 depth readings")
+
+    def test_slope_changes_on_a_held_column(self, dive: Dive) -> None:
+        # No slope breaks, so no sensor step: the 1 s filler points are not used as exact
+        # readings (the 2025 swordfish exports before depth_readings: held).
+        r = dive.run(dive.held, depth_readings="slope_changes")
+        self._check(r, "slope_changes found no sensor step")
 
     def test_pitch_with_the_wrong_sign(self, dive: Dive) -> None:
         cfg = DepthConfig(algorithm=DepthAlgorithm.PITCH_FUSED)
@@ -449,18 +506,18 @@ class Recast:
     processor: PostFactoProcessor
     column: np.ndarray
     original: np.ndarray
-    held: np.ndarray
+    held_out: np.ndarray
 
 
 @pytest.fixture(scope="module")
 def recast() -> Recast:
     original = _load_stable()["Depth"].to_numpy(np.float64)
     pos = pitch_fused.raw_readings(original).pos.astype(int)
-    kept, held = pos[::2], pos[1::2]
+    kept, held_out = pos[::2], pos[1::2]
     column = np.interp(np.arange(len(original)), kept, np.round(original[kept]))
     column[:BLANK_RECORDS] = np.nan
     out, processor = _lab_run(SensorSigns.NEGATED, column)
-    return Recast(out, processor, column, original, held)
+    return Recast(out, processor, column, original, held_out)
 
 
 class TestLab2026Format:
@@ -470,7 +527,7 @@ class TestLab2026Format:
         assert step["params"]["depth_readings"] == "slope_changes"
         assert step["params"]["sensor_step_m"] == 1.0
         # One reading per kept second, less those in the NaN records.
-        assert 550 < step["params"]["n_readings"] <= len(recast.held)
+        assert 550 < step["params"]["n_readings"] <= len(recast.held_out)
 
     def test_speed_and_offset(self, recast: Recast) -> None:
         result = recast.processor.depth_result
@@ -491,10 +548,62 @@ class TestLab2026Format:
             1.0,
             LAB_FREQ,
         ).depth
-        truth = recast.original[recast.held]
-        fused_rmse = _rmse(fused[recast.held], truth)
+        truth = recast.original[recast.held_out]
+        fused_rmse = _rmse(fused[recast.held_out], truth)
         # 0.37 m against 0.43 m when written.
-        assert fused_rmse < _rmse(interp[recast.held], truth) - 0.03
+        assert fused_rmse < _rmse(interp[recast.held_out], truth) - 0.03
+
+
+# The stable period recast in the 2025 depth format: each kept (even-second) reading held
+# until the next, at its 0.5 m resolution, NaN before the first (WHOI.001_20250827 and
+# WHOI.006_20250828 hold each reading for 25 records at 25 Hz). The odd-second readings are
+# held out.
+@pytest.fixture(scope="module")
+def held_recast() -> Recast:
+    original = _load_stable()["Depth"].to_numpy(np.float64)
+    pos = pitch_fused.raw_readings(original).pos.astype(int)
+    kept, held_out = pos[::2], pos[1::2]
+    last = np.searchsorted(kept, np.arange(len(original)), side="right") - 1
+    column = np.where(last >= 0, original[kept][np.maximum(last, 0)], np.nan)
+    out, processor = _lab_run(SensorSigns.NEGATED, column)
+    return Recast(out, processor, column, original, held_out)
+
+
+class TestLab2025Format:
+    def test_readings_held(self, held_recast: Recast) -> None:
+        step = _depth_step(held_recast.processor)
+        assert step["method"] == "pitch_fused" and step["status"] == "applied"
+        assert step["params"]["depth_readings"] == "held"
+        assert step["params"]["sensor_step_m"] == 0.5
+        # One reading per kept second.
+        n_kept = len(held_recast.held_out)
+        assert n_kept - 2 <= step["params"]["n_readings"] <= n_kept + 2
+
+    def test_speed_and_offset(self, held_recast: Recast) -> None:
+        result = held_recast.processor.depth_result
+        assert result is not None and result.algorithm_used == DepthAlgorithm.PITCH_FUSED
+        # As from the R-era column (0.53 m/s by least squares). Read as slope_changes, a held
+        # column gave a 0 m sensor step and WHOI.001_20250827 a speed of 0.39 m/s.
+        assert 0.4 < result.params["speed_m_s_median"] < 0.7
+        assert abs(result.params["pitch_offset_deg_median"]) < 5.0
+
+    def test_depth_beats_interpolation_at_held_out_readings(self, held_recast: Recast) -> None:
+        fused = held_recast.out["Depth"].to_numpy(np.float64)
+        start = int(np.flatnonzero(np.isfinite(held_recast.column))[0])
+        assert np.isfinite(fused[start:]).all() and (fused[start:] >= 0).all()
+        interp = estimate_depth(
+            DepthConfig(algorithm=DepthAlgorithm.ACAUSAL_INTERP),
+            np.arange(len(held_recast.column)) / LAB_FREQ,
+            held_recast.column,
+            None,
+            1.0,
+            LAB_FREQ,
+        ).depth
+        truth = held_recast.original[held_recast.held_out]
+        fused_rmse = _rmse(fused[held_recast.held_out], truth)
+        # 0.31 m against 0.34 m when written: a held column's smoothed staircase is close to
+        # the readings already, and the held-out readings are quantized to 0.5 m.
+        assert fused_rmse < _rmse(interp[held_recast.held_out], truth) - 0.02
 
 
 class TestBundle:

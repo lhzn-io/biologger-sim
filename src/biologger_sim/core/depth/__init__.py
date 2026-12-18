@@ -18,7 +18,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from biologger_sim.core.depth import pitch_fused, r_interp
-from biologger_sim.core.types import DepthAlgorithm, DepthConfig
+from biologger_sim.core.types import DepthAlgorithm, DepthConfig, DepthReadings
 
 # What causal_sample_hold and off do in lab mode, for the provenance depth step.
 RAW_DEPTH_PARAMS: dict[str, Any] = {"source": "raw depth column", "vertical_velocity": "zero"}
@@ -123,6 +123,11 @@ def _pitch_fused(
     readings = pitch_fused.find_readings(depth, pf.depth_readings, freq)
     if len(readings.value) < 2:
         return None, f"{len(readings.value)} depth readings"
+    if readings.source == DepthReadings.SLOPE_CHANGES.value and not readings.step_m > 0:
+        return None, (
+            "slope_changes found no sensor step; a column held between readings needs "
+            "depth_readings: held"
+        )
     times = pitch_fused.record_times(t, len(depth), freq)
     corr = pitch_fused.pitch_depth_corr(readings, pitch, times)
     if corr < pitch_fused.MIN_PITCH_DEPTH_CORR:

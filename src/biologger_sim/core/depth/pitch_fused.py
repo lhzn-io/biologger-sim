@@ -56,8 +56,17 @@ SURFACE_READING_M = 1e-6
 # is not run.
 MIN_PITCH_DEPTH_CORR = -0.2
 # auto takes the column as raw readings when at most this share of its records hold a value;
-# a denser column is interpolated between readings, whatever few NaN it has.
+# a denser column is held or interpolated between readings, whatever few NaN it has.
 RAW_MAX_FILLED_SHARE = 0.5
+# A dense column whose value changes, at the median, only every this many records or more
+# holds each reading until the next (sample-and-hold, as the 2025 swordfish exports); one
+# changing more often is interpolated between readings.
+HELD_MIN_RUN_RECORDS = 3
+# A held column's runs: a run length found in fewer than this share of them is a stray (such
+# as a run cut by a NaN record), and the reading interval must divide at least HELD_FIT_SHARE
+# of them.
+HELD_INTERVAL_SHARE = 0.01
+HELD_FIT_SHARE = 0.9
 # A median pitch offset (deg) beyond this means the motion model does not fit the readings,
 # and the filter's result is not used.
 MAX_PITCH_OFFSET_DEG = 20.0
@@ -173,18 +182,109 @@ def slope_change_readings(
     return Readings(pos, value, step, DepthReadings.SLOPE_CHANGES.value)
 
 
+def median_run(depth: ArrayLike) -> float:
+    """Median number of records between changes of value, over the records that hold one.
+
+    1 for a column interpolated between readings (it changes every record along a ramp), the
+    records per reading for one held between readings; the record count when the value
+    changes fewer than twice.
+    """
+    d = np.asarray(depth, dtype=np.float64)
+    x = d[np.isfinite(d)]
+    change = np.flatnonzero(np.diff(x) != 0)
+    if len(change) < 2:
+        return float(len(x))
+    return float(np.median(np.diff(change)))
+
+
+def _held_interval(runs: NDArray[np.float64], freq: float) -> float:
+    """Records between readings in a held column, from its run lengths.
+
+    Each run spans a whole number of readings, and when the sensor's step is coarse against
+    the depth change most runs span several, so the shortest run is not the interval. The
+    candidates are the shortest recurring run length (found in at least
+    ``HELD_INTERVAL_SHARE`` of the runs, and at least 3) divided by 1 to 6, and ``freq``
+    (one reading a second); the interval is the largest candidate that at least
+    ``HELD_FIT_SHARE`` of the runs are whole multiples of, within a record or 5%.
+    """
+    candidates = [float(freq)]
+    if len(runs):
+        seen_lengths, seen = np.unique(runs, return_counts=True)
+        recurring = seen_lengths[seen >= max(3, HELD_INTERVAL_SHARE * len(runs))]
+        if len(recurring):
+            candidates += [float(recurring[0]) / k for k in range(1, 7)]
+    for c in sorted(candidates, reverse=True):
+        if c < 1.0:
+            continue
+        if not len(runs):
+            return c
+        off = np.abs(runs - c * np.maximum(1, np.round(runs / c)))
+        if (off <= max(1.0, 0.05 * c)).mean() >= HELD_FIT_SHARE:
+            return c
+    return 1.0
+
+
+def held_readings(depth: ArrayLike, freq: float) -> Readings:
+    """Readings from a depth column that holds each reading until the next (sample-and-hold).
+
+    A reading starts each run of equal values. A run spanning several readings (the depth did
+    not change between them) gets one reading per reading interval along it (see
+    :func:`_held_interval`), spread evenly over the run. The first run may start after its
+    reading and the last end before the next, so their readings are placed one interval
+    apart from the run's known end: back from the end of the first, on from the start of the
+    last. NaN records are skipped, and no reading is kept on one.
+    """
+    d = np.asarray(depth, dtype=np.float64)
+    empty = np.zeros(0)
+    finite = np.flatnonzero(np.isfinite(d))
+    if len(finite) < 2:
+        return Readings(empty, empty, 0.0, DepthReadings.HELD.value)
+    x = d[finite]
+    starts = np.concatenate([[0], np.flatnonzero(np.diff(x) != 0) + 1])
+    start_rec = finite[starts]
+    end_rec = np.concatenate([start_rec[1:], [finite[-1] + 1]])
+    lengths = (end_rec - start_rec).astype(np.float64)
+    inner = lengths[1:-1]
+    interval = _held_interval(inner, freq)
+    count = np.maximum(1, np.round(lengths / interval)).astype(np.int64)
+    run = np.repeat(np.arange(len(lengths)), count)
+    within = np.arange(len(run)) - np.repeat(np.cumsum(count) - count, count)
+    rec = start_rec[run] + np.floor(within * lengths[run] / count[run]).astype(np.int64)
+    first = end_rec[0] - interval * np.arange(np.floor(lengths[0] / interval), 0, -1)
+    first = first if len(first) else np.array([float(start_rec[0])])
+    last = start_rec[-1] + interval * np.arange(np.ceil(lengths[-1] / interval - 1e-9))
+    head = np.floor(first).astype(np.int64)
+    tail = np.floor(last).astype(np.int64) if len(lengths) > 1 else np.zeros(0, np.int64)
+    middle = rec[(run > 0) & (run < len(lengths) - 1)]
+    if len(lengths) == 1:
+        head = np.floor(last).astype(np.int64)
+    rec = np.concatenate([head, middle, tail])
+    value = d[rec]
+    keep = np.isfinite(value)
+    step = _quantum(x[starts])
+    return Readings(rec[keep].astype(np.float64), value[keep], step, DepthReadings.HELD.value)
+
+
 def find_readings(depth: ArrayLike, mode: DepthReadings, freq: float) -> Readings:
     """Readings by ``mode``.
 
     ``auto`` is ``raw`` when at most half the records hold a value (the column is NaN between
-    readings), else ``slope_changes``.
+    readings); else ``held`` when the value changes, at the median, only every
+    ``HELD_MIN_RUN_RECORDS`` records or more; else ``slope_changes``.
     """
     d = np.asarray(depth, dtype=np.float64)
     if mode == DepthReadings.AUTO:
         filled = float(np.isfinite(d).mean()) if len(d) else 0.0
-        mode = DepthReadings.RAW if filled <= RAW_MAX_FILLED_SHARE else DepthReadings.SLOPE_CHANGES
+        if filled <= RAW_MAX_FILLED_SHARE:
+            mode = DepthReadings.RAW
+        elif median_run(d) >= HELD_MIN_RUN_RECORDS:
+            mode = DepthReadings.HELD
+        else:
+            mode = DepthReadings.SLOPE_CHANGES
     if mode == DepthReadings.RAW:
         return raw_readings(d)
+    if mode == DepthReadings.HELD:
+        return held_readings(d, freq)
     return slope_change_readings(d, freq)
 
 
