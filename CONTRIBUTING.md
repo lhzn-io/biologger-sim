@@ -80,75 +80,50 @@ We use `detect-secrets` to prevent accidental commit of credentials.
 
 ## Testing
 
-We use `pytest` for testing. Tests run automatically in CI, but run them locally before pushing:
-
-### Automatic Testing (CI)
-
-- **GitHub Actions**: Runs on all PRs and pushes
-  - Unit tests on PRs: `pytest -m "not slow and not integration"`
-  - All tests except integration on main: `pytest -m "not integration"`
-  - Integration tests excluded (require large uncommitted CSV files)
-
-### Manual Testing
+We use `pytest`. CI runs the same tests on every pull request; run them locally before pushing.
+The full protocol (the test layers, which ones each kind of pull request needs, golden exports,
+and how to check a change against published tracks) is in the documentation's
+[Testing and regression protocol](docs/source/testing.rst) page.
 
 ```bash
-# Fast unit tests (recommended for local development)
-make test-fast
-pytest tests/ -v -m "not slow and not integration"
-
-# All tests including slow ones (but not integration)
-pytest tests/ -v -m "not integration"
-
-# Full suite including integration tests (requires data files)
-make test
-pytest tests/ -v
+pytest tests/unit tests/integration      # what CI runs, in about a minute
+pytest tests/unit -m "not slow"          # unit tests only, skipping the slow ones
 ```
 
-### Test Markers
+- `tests/unit`: one module per component, on synthetic data with a known answer.
+- `tests/integration/test_lab_baseline.py`: Lab Mode against the R script's output on the
+  RED001 stable period (data in `tests/data`).
+- `tests/integration/test_export_regression.py`: `export-track` against the golden bundles in
+  `tests/data/golden_exports`. After a change meant to alter exports, regenerate them with
+  `BIOLOGGER_UPDATE_GOLDEN=1 pytest tests/integration/test_export_regression.py` and commit
+  them (`git add -f`, since `tests/data` matches an ignore rule) with the reason in the commit
+  message.
 
-Our test suite uses pytest markers for organization:
-
-- `@pytest.mark.unit` - Fast unit tests (always run)
-- `@pytest.mark.slow` - Slow tests (excluded from pre-push, run in CI)
-- `@pytest.mark.integration` - Integration tests requiring large data files (excluded from CI)
-- `@pytest.mark.streaming` - Streaming component tests
-- `@pytest.mark.regression` - Regression tests for critical bug fixes
-
-### Integration Tests
-
-Integration tests require large CSV files not committed to the repository. To run them locally:
-
-1. Ensure you have the full dataset files in `data/test/`
-2. Run: `pytest tests/integration/ -v`
-
-These tests validate against R outputs and test full pipeline workflows.
+Markers (`pytest.ini`): `slow`, and `requires_baseline` for tests that need the R baseline data.
 
 ## Pull Request Workflow
 
-1. Create a new branch for your feature or fix.
-2. Make your changes.
-3. Run tests locally: `make test-fast` (recommended before pushing).
-4. Commit your changes. Pre-commit hooks will run automatically (linting, formatting, type checking).
-   - If hooks fail or make changes, they will modify the files. Stage the changes (`git add .`) and commit again.
-   - To bypass hooks (not recommended): `git commit --no-verify`
-5. Push your branch and open a Pull Request on GitHub.
-6. CI will automatically run all checks (pre-commit hooks + tests).
-7. Address any CI failures before requesting review.
+1. Create a new branch for your feature or fix. `main` is protected: changes reach it only
+   through a pull request whose `Test & Lint` check passes.
+2. Make your changes, with the tests the protocol asks for (for a bug fix, a test that fails
+   without the fix).
+3. Run the tests and `pre-commit run --all-files` locally.
+4. Commit your changes. Pre-commit hooks run automatically (linting, formatting, type
+   checking). If a hook changes files, stage them and commit again. Do not bypass the hooks.
+5. Push your branch and open a pull request; the template lists the protocol's checks.
+6. Address any CI failures before requesting review.
 
 ## Continuous Integration
 
-All pull requests and pushes to main trigger automated CI checks via GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)):
+Every pull request to `main` and every push to `main` runs two GitHub Actions jobs
+([`.github/workflows/ci.yml`](.github/workflows/ci.yml)):
 
-**On all PRs and pushes:**
+- **Test & Lint** (required): `ruff check .`, `mypy src/ tests/`, and
+  `pytest tests/unit/ tests/integration/`, which includes the R parity and golden export tests.
+- **Docs**: the Sphinx build with warnings as errors.
 
-- Pre-commit checks (ruff, mypy, detect-secrets)
-- Unit tests: `pytest -m "not slow and not integration"`
-
-**On pushes to main branch:**
-
-- All tests except integration: `pytest -m "not integration"`
-
-**Note:** Integration tests are excluded from CI because they require large CSV files not committed to the repository. Run them locally if you modify integration test code.
+Checks that need the deployments' raw data (reproducing published tracks, variant trials) cannot
+run in CI; the protocol page says when a pull request needs them and how to run them.
 
 ## Release Process
 

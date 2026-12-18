@@ -35,3 +35,23 @@ jobs:
       - name: Run Tests
         # The integration test compares Lab Mode with the R output (data in tests/data)
         run: pytest tests/unit/ tests/integration/
+
+  docs:
+    name: Docs
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        # The same extra Cloudflare Pages installs for the published docs.
+        run: pip install -e ".[docs]"
+
+      - name: Build the docs (warnings are errors)
+        run: python -m sphinx -E -W -q -b html docs/source _build/html
