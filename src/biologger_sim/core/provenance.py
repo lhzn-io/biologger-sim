@@ -37,6 +37,7 @@ METHOD_VERSIONS: dict[str, int] = {
     "per_mount": 1,
     # depth (core.depth; acausal_interpolate is the R recipe)
     "acausal_interpolate": 1,
+    "pitch_fused": 1,
     "causal_sample_hold": 1,
     "off": 1,
     # dead_reckoning

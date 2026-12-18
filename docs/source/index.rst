@@ -70,6 +70,7 @@ Documentation
    design/simulation_architecture
    visualization/index
    api
+   testing
    references
 
 Indices and tables

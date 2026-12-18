@@ -202,7 +202,7 @@ class TestTemperature:
 class TestDeadReckoningStep:
     def step(self, cfg: DeadReckoningConfig) -> dict[str, Any]:
         record = PostFactoProcessor(dr_cfg=cfg).provenance_record()
-        return next(s for s in record["pipeline"] if s["step"] == "dead_reckoning")
+        return dict(next(s for s in record["pipeline"] if s["step"] == "dead_reckoning"))
 
     def test_records_the_constant_speed_actually_used(self) -> None:
         s = self.step(DeadReckoningConfig(speed_model=SpeedModel.ODBA_SCALED))

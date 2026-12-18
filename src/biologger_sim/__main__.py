@@ -88,6 +88,7 @@ def run_lab_mode(
     stop_at_s: float | None = None,
     export_rate_hz: float | None = None,
     export_out: Path | None = None,
+    exported: list[Path] | None = None,
 ) -> Path:
     """Executes the pipeline in Lab Mode (Post-Facto Analysis) and returns the run directory.
 
@@ -96,7 +97,8 @@ def run_lab_mode(
 
     With ``export_rate_hz`` each entity's results are written as a track bundle at that rate
     (to ``export_out``, default ``<run_dir>/track``, with a ``<sim_id>`` subdirectory when
-    there are several entities) instead of an output CSV.
+    there are several entities) instead of an output CSV; each bundle written is appended to
+    ``exported``, so a caller can tell an entity that failed to load from one exported.
     """
     # Setup Run Manager
     # Use config filename stem as context for run directory
@@ -349,6 +351,8 @@ def run_lab_mode(
                 f"  Track bundle saved to: {dest} ({bundle['count']} samples at "
                 f"{export_rate_hz} Hz)"
             )
+            if exported is not None:
+                exported.append(dest)
         elif entity_results:
             result_df = entity_results.frame()
             output_path = run_manager.get_output_path(f"{entity_cfg.sim_id}_output.csv")
@@ -985,6 +989,33 @@ def main() -> None:
     )
     export_parser.add_argument("--debug-level", type=int, default=0, help="Debug level")
 
+    # Diff-bundles command
+    diff_parser = subparsers.add_parser(
+        "diff-bundles",
+        help="Compare a re-exported track bundle with the original, column by column",
+        description=(
+            "Prints the largest difference of each column that differs, the columns, "
+            "pipeline steps and recipe entries that changed, and exits 1 when a column "
+            "differs by more than its tolerance (default: any difference), a column is "
+            "missing, or the sample count changed."
+        ),
+    )
+    diff_parser.add_argument("original", type=Path, help="Original bundle directory")
+    diff_parser.add_argument("new", type=Path, help="Re-exported bundle directory")
+    diff_parser.add_argument(
+        "--atol",
+        action="append",
+        default=[],
+        metavar="COLUMN=VALUE",
+        help="Tolerance for one column (repeatable), e.g. --atol east_m=0.01",
+    )
+    diff_parser.add_argument(
+        "--default-atol",
+        type=float,
+        default=0.0,
+        help="Tolerance for the other columns (default: 0, bit for bit)",
+    )
+
     # Convert command
     convert_parser = subparsers.add_parser("convert", help="Convert CSV to Feather")
     convert_parser.add_argument("input", type=Path, help="Input CSV file")
@@ -1135,6 +1166,7 @@ def main() -> None:
             parser.error("export-track --config needs a LAB-mode config")
         # Full speed, nothing published: the bundle is the only output.
         pipeline_config.publish_zmq = False
+        exported: list[Path] = []
         try:
             run_lab_mode(
                 pipeline_config,
@@ -1143,10 +1175,42 @@ def main() -> None:
                 uncork=True,
                 export_rate_hz=args.rate,
                 export_out=args.out,
+                exported=exported,
             )
         except TrackUnavailableError as e:
             logger.error(f"No track exported: {e}")
             sys.exit(2)
+        entities = len(pipeline_config.simulation.entities)
+        if len(exported) < entities:
+            # An entity that fails to load is logged and skipped; without this the command
+            # would succeed with no bundle written.
+            logger.error(f"No track exported for {entities - len(exported)} of {entities} entities")
+            sys.exit(2)
+
+    elif args.command == "diff-bundles":
+        import json as json_module
+
+        from .io.bundle_diff import diff_bundles, problems
+
+        logging.basicConfig(level=logging.INFO, format="%(message)s")
+        atol = {}
+        for item in args.atol:
+            name, sep, value = item.partition("=")
+            if not sep:
+                parser.error(f"--atol {item}: expected COLUMN=VALUE")
+            atol[name] = float(value)
+        try:
+            diff = diff_bundles(args.original, args.new)
+        except (OSError, ValueError) as e:
+            logging.getLogger(__name__).error(f"diff-bundles: {e}")
+            sys.exit(2)
+        print(json_module.dumps(diff.as_dict(), indent=1, default=str))
+        found = problems(diff, atol, args.default_atol)
+        for line in found:
+            print(f"DIFFERS: {line}")
+        if found:
+            sys.exit(1)
+        print("SAME within tolerance")
 
     elif args.command == "score-track":
         from .io.score_track import score_bundle, table

@@ -26,7 +26,7 @@ def _reference_step(p: np.ndarray, dt: float, update: bool, q: np.ndarray, r: fl
         k = p @ h.T / (h @ p @ h.T + r)
         a = np.eye(2) - k @ h
         p = a @ p @ a.T + r * (k @ k.T)
-    return p
+    return np.asarray(p)
 
 
 def test_covariance_matches_matrix_form_and_stays_psd() -> None:

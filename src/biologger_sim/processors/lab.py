@@ -172,9 +172,11 @@ class PostFactoProcessor(BiologgerProcessor):
         if depth_cfg is None:
             depth_cfg = DepthConfig()
 
-        # Derive interpolation flag from algorithm choice
-        # Used for buffer initialization below
-        enable_depth_interpolation = depth_cfg.algorithm == DepthAlgorithm.ACAUSAL_INTERP
+        # The estimators that need the whole depth column (the batch keeps it in r_exact_mode)
+        enable_depth_interpolation = depth_cfg.algorithm in (
+            DepthAlgorithm.ACAUSAL_INTERP,
+            DepthAlgorithm.PITCH_FUSED,
+        )
         self.enable_depth_interpolation = enable_depth_interpolation
         self.depth_cfg = depth_cfg
         # Set in _process_batch_data when the batch carried a depth column to estimate from.
@@ -484,7 +486,8 @@ class PostFactoProcessor(BiologgerProcessor):
         }
 
         # Depth and vertical velocity (core.depth; acausal_interpolate is the R recipe), only
-        # when the batch kept the depth column (acausal_interpolate in r_exact_mode).
+        # when the batch kept the depth column (acausal_interpolate or pitch_fused in
+        # r_exact_mode).
         if self.batch_depth_data:
             self.depth_result = estimate_depth(
                 self.depth_cfg,
@@ -497,6 +500,10 @@ class PostFactoProcessor(BiologgerProcessor):
             self.batch_results["Depth"] = self.depth_result.depth
             self.batch_results["vertical_velocity"] = self.depth_result.vertical_velocity
             self.batch_results["depth_rate_m_s"] = self.depth_result.depth_rate_m_s
+            if self.depth_result.speed_m_s is not None:
+                self.batch_results["speed_from_depth_m_s"] = self.depth_result.speed_m_s
+            if self.depth_result.depth_sigma_m is not None:
+                self.batch_results["depth_sigma_m"] = self.depth_result.depth_sigma_m
 
         # Water temperature: tags log it at 1 Hz or slower between accelerometer records, so the
         # gaps are filled by linear interpolation between logged values (held flat before the
@@ -1004,8 +1011,8 @@ class PostFactoProcessor(BiologgerProcessor):
             r = self.depth_result
             return provenance.step("depth", r.algorithm_used.value, dict(r.params))
         configured = self.depth_cfg.algorithm
-        if configured == DepthAlgorithm.ACAUSAL_INTERP:
-            # Interpolation was configured, but the batch kept no depth column to estimate from
+        if configured in (DepthAlgorithm.ACAUSAL_INTERP, DepthAlgorithm.PITCH_FUSED):
+            # An estimator was configured, but the batch kept no depth column to estimate from
             # (not r_exact_mode, or no records), so each record kept its raw depth.
             return provenance.step(
                 "depth",
@@ -1343,8 +1350,9 @@ class PostFactoProcessor(BiologgerProcessor):
             if "temperature_c" in res:
                 output["temperature_c"] = res["temperature_c"][idx]
 
-            if "depth_rate_m_s" in res:
-                output["depth_rate_m_s"] = res["depth_rate_m_s"][idx]
+            for key in ("depth_rate_m_s", "speed_from_depth_m_s", "depth_sigma_m"):
+                if key in res:
+                    output[key] = res[key][idx]
 
             # Publish to ZMQ if enabled
             if self.zmq_publisher and self.eid is not None and self.sim_id is not None:

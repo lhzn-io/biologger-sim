@@ -21,7 +21,8 @@ dependencies = [
     "pydantic",
     "PyYAML",
     "pyarrow",
-    "msgpack"
+    "msgpack",
+    "numba"
 ]
 
 [project.optional-dependencies]
