@@ -3,13 +3,18 @@
 
 """The R script's depth recipe (``acausal_interpolate``), as lab mode has always run it.
 
-Moved from ``PostFactoProcessor._process_batch_data`` without changes; strict R parity relies on
-its output matching the golden arrays to 1e-12 m, so any change here also bumps
-``METHOD_VERSIONS["acausal_interpolate"]``.
+:func:`interpolate` moved from ``PostFactoProcessor._process_batch_data`` without changes;
+strict R parity relies on its output matching the golden arrays to 1e-12 m, so any change to it
+also bumps ``METHOD_VERSIONS["acausal_interpolate"]``.
+
+The recipe works over the sample index, so where the tag stopped recording it joins the depths
+on either side of the gap. :func:`interpolate_stretches` runs it on each continuous stretch
+instead. A record without a gap is one stretch and gives the recipe's output unchanged.
 """
 
 from __future__ import annotations
 
+import itertools
 from typing import Any
 
 import numpy as np
@@ -19,6 +24,12 @@ from numpy.typing import ArrayLike, NDArray
 DEPTH_WINDOW_S = 5
 # R: stats::filter(dat$vertical_velocity, filter = rep(1, 5) / 5), in samples, not seconds.
 VERTICAL_VELOCITY_WINDOW_SAMPLES = 5
+# A time step between records longer than this is a gap in the recording, as in pitch_fused.
+# The deployments exported so far have steps of at most 0.09 s within a stretch and of at
+# least 33 s at a gap.
+GAP_S = 1.0
+# Where records are slower than 2.5 Hz, a gap is a step longer than this many record intervals.
+GAP_MIN_RECORDS = 2.5
 
 
 def params(freq: float) -> dict[str, Any]:
@@ -96,3 +107,41 @@ def interpolate(
         vert_vel = vv_smoothed
 
     return depth_arr, vert_vel
+
+
+def gap_threshold_s(freq: float) -> float:
+    """The longest time step (s) between two records of one stretch, at ``freq`` records/s."""
+    return max(GAP_S, GAP_MIN_RECORDS / freq)
+
+
+def stretch_starts(t: ArrayLike | None, n: int, freq: float) -> NDArray[np.intp]:
+    """The first record of each continuous stretch of ``n`` records at times ``t`` (s).
+
+    Without a time for every record the whole record is one stretch.
+    """
+    first = np.zeros(1, dtype=np.intp)
+    if t is None:
+        return first
+    ts = np.asarray(t, dtype=np.float64)
+    if len(ts) != n:
+        return first
+    return np.concatenate([first, np.flatnonzero(np.diff(ts) > gap_threshold_s(freq)) + 1])
+
+
+def interpolate_stretches(
+    depth_raw: ArrayLike, freq: float, starts: NDArray[np.intp]
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """:func:`interpolate` on each stretch alone, so no record uses readings from across a gap.
+
+    ``starts`` is from :func:`stretch_starts`. Each stretch is padded and its vertical velocity
+    starts at 0, as at the ends of a record. A stretch without a depth reading is NaN.
+    """
+    if len(starts) == 1:
+        return interpolate(depth_raw, freq)
+    raw = np.asarray(depth_raw, dtype=np.float64)
+    depth = np.full(len(raw), np.nan)
+    vertical_velocity = np.full(len(raw), np.nan)
+    for a, b in itertools.pairwise([*starts.tolist(), len(raw)]):
+        if np.isfinite(raw[a:b]).any():
+            depth[a:b], vertical_velocity[a:b] = interpolate(raw[a:b], freq)
+    return depth, vertical_velocity

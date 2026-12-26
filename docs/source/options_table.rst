@@ -39,6 +39,13 @@
      - lab
      - in use
      - Lab Mode depth. acausal_interpolate interpolates the readings and takes a 5 s mean (R); pitch_fused predicts depth from swim speed and pitch and corrects it at each reading; causal_sample_hold and off both keep the raw readings. Simulation Mode ignores it.
+   * - ``depth_estimation.split_at_gaps``
+     - true, false
+     - true
+     - false
+     - lab
+     - in use
+     - acausal_interpolate only: interpolate and average each continuous stretch of the record alone, so depth is not blended across a gap in the recording (a time step longer than 1 s). The R script works over the sample index and ignores gaps.
    * - ``calibration.sensor_signs``
      - r_script, negated
      - r_script

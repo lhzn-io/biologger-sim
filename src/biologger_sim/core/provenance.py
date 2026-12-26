@@ -35,7 +35,8 @@ STATUSES = ("applied", "failed")
 METHOD_VERSIONS: dict[str, int] = {
     # orientation
     "per_mount": 1,
-    # depth (core.depth; acausal_interpolate is the R recipe)
+    # depth (core.depth; acausal_interpolate is the R recipe, whose version covers the recipe
+    # itself: a run split at recording gaps says so in its params, gap_threshold_s and stretches)
     "acausal_interpolate": 1,
     "pitch_fused": 1,
     "causal_sample_hold": 1,

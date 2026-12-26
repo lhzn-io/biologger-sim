@@ -333,7 +333,9 @@ them:
      - m/s
      - Rate of depth change, positive descending, at sample time: the output CSV's
        ``vertical_velocity`` (meters per record, as the R script writes it) times the record
-       rate. Present when the run estimated depth (``acausal_interpolate`` or ``pitch_fused``)
+       rate. Present when the run estimated depth (``acausal_interpolate`` or ``pitch_fused``).
+       Interpolated depth and its rate use readings from one continuous stretch of the record
+       only (see :ref:`split_at_gaps <interpolated-depth-gaps>`)
    * - ``speed_from_depth_m_s``
      - m/s
      - Swim speed along the body axis that the ``pitch_fused`` depth filter estimated from depth

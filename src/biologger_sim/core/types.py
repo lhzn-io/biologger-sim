@@ -306,6 +306,9 @@ class DepthConfig(BaseModel):
     """Configuration for depth estimation."""
 
     algorithm: DepthAlgorithm = DepthAlgorithm.CAUSAL_SAMPLE_HOLD
+    # acausal_interpolate: estimate each continuous stretch of the record alone, so depth is
+    # not blended across a gap in the recording (core.depth.r_interp.GAP_S).
+    split_at_gaps: bool = True
     pitch_fused: PitchFusedConfig = Field(default_factory=PitchFusedConfig)
 
 
