@@ -66,6 +66,7 @@ Documentation
    pipelines
    options
    tracks
+   variants
    processors
    design/simulation_architecture
    visualization/index
