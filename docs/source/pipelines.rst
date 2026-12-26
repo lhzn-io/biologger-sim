@@ -369,6 +369,8 @@ constructor argument, and the pipeline always uses its default of 48 samples (3 
 Key Configuration Decisions
 ---------------------------
 
+.. _pitch-fused-depth:
+
 **depth_estimation.algorithm: pitch_fused** (Lab Mode):
 
 The depth sensors on these tags read about once a second in steps of 0.5 m (RED001) to 1 m
