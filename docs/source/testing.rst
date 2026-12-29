@@ -28,10 +28,10 @@ Test layers
      - CI
    * - Golden exports (``tests/integration/test_export_regression.py``)
      - ``export-track``, run through the command line as a published track is, still gives
-       the same columns and pipeline steps for six variants of the RED001 stable period:
-       dead reckoning, fix-pinned, pitch projection, the pitch-fused depth filter, both, and
-       both under ``strict_r_parity``. It also checks that an export which writes no bundle
-       exits nonzero.
+       the same columns and pipeline steps for seven variants of the RED001 stable period:
+       dead reckoning, fix-pinned, pitch projection, the pitch-fused depth filter, both,
+       both under ``strict_r_parity``, and fix-pinned with a recording gap. It also
+       checks that an export which writes no bundle exits nonzero.
      - CI
    * - Options registry (``tests/unit/test_options_registry.py``)
      - Every configurable behavior has a registry entry with an R value, and
@@ -113,7 +113,9 @@ To regenerate the goldens after an intended change:
    git add -f tests/data/golden_exports
 
 ``tests/data`` is matched by the ``data/`` ignore rule, so new golden files need ``git add -f``.
-To add a variant, add a line to ``VARIANTS`` in the test module and regenerate.
+To add a variant, add a line to ``VARIANTS`` in the test module and regenerate. A variant
+also listed in ``GAPS`` is exported from a copy of the input without those records, which leaves
+a gap in the recording.
 
 .. _reproduce-published:
 
