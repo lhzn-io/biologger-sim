@@ -354,6 +354,11 @@ them:
        ``External Temperature`` in a Wildlife Computers one), at sample time. Tags log it at 1 Hz
        or slower, so values between logged ones are linearly interpolated, as depth is; no
        smoothing. Present when the export has the column and at least one logged value
+   * - ``light_level``
+     - tag units
+     - Light level at the animal, as the number the tag logged: the reading nearest the sample time,
+       NaN where none lies within 2 s. Present when the export has a light column and at least one
+       logged value. See :ref:`light-level` for the units and the resampling
    * - ``accel_static_x``, ``_y``, ``_z``
      - run's ``vedba`` unit
      - Static (low-passed) acceleration, which points along gravity
@@ -401,6 +406,35 @@ step:
 ``current_field``
    Present when the bundle carries the ocean model's own current around the track (below), as
    ``{file, schema}``.
+
+.. _light-level:
+
+Light level
+~~~~~~~~~~~
+
+The source column is ``light`` or ``lightlevel`` in a standard export and
+``Light Level`` in a Wildlife Computers one.
+
+*Units.* ``light_level`` is the number the tag logged, with no conversion. It is not lux or
+W/cm\ :sup:`2`. Wildlife Computers tags log light on a logarithmic scale: published conversions for
+the Mk9 (`trawllight <https://github.com/sean-rohan-NOAA/trawllight>`_) and SPLASH
+(`PANGAEA parameter 78002 <https://epic.awi.de/28693/1/Bor2008z.pdf>`_) tags both make 20 units a
+tenfold change in light, but their offsets differ by 10 units. The scale of Lotek tags has not
+been confirmed. Levels from different tag models therefore cannot be compared.
+
+*Resampling.* The tags in use log light every 0.5 to 1.04 s, while a bundle holds one sample per
+second by default. The export:
+
+1. Reads light from every record, including records without acceleration. Some standard exports
+   repeat each reading on every accelerometer record, so an unchanged value is kept once per 0.5 s.
+2. Gives each output sample the reading nearest in time, before or after it; the earlier one wins a
+   tie.
+3. Writes NaN where the nearest reading is more than 2 s away.
+
+Light is not interpolated, unlike depth and temperature. A flash or a camera light changes the
+reading at once, and interpolation would add levels that the tag never logged. A flash that falls
+between two readings, or in a reading that is not nearest to any output sample, is missing from the
+bundle.
 
 The current field around the track
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
