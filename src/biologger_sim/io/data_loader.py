@@ -28,6 +28,7 @@ STANDARD_COLUMNS = {
     "magY_raw": "int mY",
     "magZ_raw": "int mZ",
     "light": "Light Level",
+    "lightlevel": "Light Level",
 }
 # Exports from 2026 on name the accelerometer's unit (``accelX_total_raw_g``), so it need not be
 # inferred from the magnitude.
@@ -45,9 +46,10 @@ def from_standard_export(df: pd.DataFrame) -> pd.DataFrame:
     The standard export keeps each tag's own sensor units: the MK10 reports m/s^2 (a
     magnitude near 9.8 at rest) and the Axy tags report g (near 1). Columns named with ``_g``
     are in g; otherwise the unit is told apart by the median magnitude. g is scaled to m/s^2,
-    the unit the pipeline's thresholds assume. ``light`` becomes ``Light Level``, the MK10
-    name. A magnetometer logged slower than the accelerometer is filled between its samples
-    (fill_sparse_magnetometer). Frames that are not standard exports are returned as is.
+    the unit the pipeline's thresholds assume. ``light`` (``lightlevel`` in the 2022
+    exports) becomes ``Light Level``, the MK10 name. A magnetometer logged slower
+    than the accelerometer is filled between its samples (fill_sparse_magnetometer). Frames
+    that are not standard exports are returned as is.
     """
     in_g = "accelX_total_raw_g" in df.columns
     if not (in_g or "accelX_total_raw" in df.columns) or "int aX" in df.columns:

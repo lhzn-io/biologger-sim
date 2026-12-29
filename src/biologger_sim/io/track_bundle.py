@@ -88,8 +88,8 @@ COLUMNS: tuple[tuple[str, str, str | None], ...] = (
 ACCEL_SOURCE_COLUMNS = ("X_Accel_rotate", "Y_Accel_rotate", "Z_Accel_rotate")
 # Written after COLUMNS, and only when the run produced their source column: the current the
 # correction applied, the through-water speed dead reckoning used, the rate of depth change, the
-# pitch_fused depth filter's swim speed and depth uncertainty, the water temperature, and the
-# acceleration split into its static (gravity) and dynamic parts. The
+# pitch_fused depth filter's swim speed and depth uncertainty, the water temperature, the light
+# level, and the acceleration split into its static (gravity) and dynamic parts. The
 # acceleration's unit is the run's, as for VeDBA (ACCEL_COLUMNS take Provenance.vedba_unit).
 OPTIONAL_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("current_east_m_s", "m/s", "current_u"),
@@ -101,6 +101,7 @@ OPTIONAL_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("speed_from_depth_m_s", "m/s", "speed_from_depth_m_s"),
     ("depth_sigma_m", "m", "depth_sigma_m"),
     ("temperature_c", "degC", "temperature_c"),
+    ("light_level", "tag units", "light_level"),
     ("accel_static_x", "", "X_Static"),
     ("accel_static_y", "", "Y_Static"),
     ("accel_static_z", "", "Z_Static"),
@@ -146,6 +147,11 @@ COLUMN_DESCRIPTIONS = {
     "temperature_c": (
         "Water temperature from the tag's external sensor, linearly interpolated between "
         "logged values (1 Hz or slower); value at sample time"
+    ),
+    "light_level": (
+        "Light level as the number the tag logged, not converted to irradiance (not comparable "
+        "between tag models); the reading nearest the sample time, not interpolated; NaN where "
+        "none lies within 2 s"
     ),
 }
 

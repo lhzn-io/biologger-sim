@@ -25,6 +25,7 @@
 
 import logging
 import math
+from array import array
 from collections import deque
 from datetime import datetime, timezone
 from typing import Any, cast
@@ -85,6 +86,33 @@ def fill_between_logged(values: NDArray[np.float64]) -> NDArray[np.float64] | No
         logged, values, np.interp(x, x[logged], values[logged])
     ).astype(np.float64)
     return filled
+
+
+# A light reading stands for an output record at most this far away in time (s). The tags log
+# light every 0.5 to 1.04 s.
+LIGHT_MAX_AGE_S = 2.0
+# A standard export can repeat each light reading on every accelerometer record. A repeated value
+# is kept once per this interval (s), so the readings held in memory stay few.
+LIGHT_REPEAT_S = 0.5
+
+
+def nearest_logged(
+    t: NDArray[np.float64],
+    t_logged: NDArray[np.float64],
+    values: NDArray[np.float64],
+    max_age_s: float,
+) -> NDArray[np.float64] | None:
+    """The logged value nearest in time to each ``t``, NaN where none lies within ``max_age_s``;
+    None when nothing was logged. Each value is one logged reading, never a blend of two."""
+    if len(t_logged) == 0:
+        return None
+    order = np.argsort(t_logged, kind="stable")
+    tl, v = t_logged[order], values[order]
+    after = np.clip(np.searchsorted(tl, t), 0, len(tl) - 1)
+    before = np.maximum(after - 1, 0)
+    near = np.where(np.abs(t - tl[before]) <= np.abs(tl[after] - t), before, after)
+    out: NDArray[np.float64] = np.where(np.abs(tl[near] - t) <= max_age_s, v[near], np.nan)
+    return out
 
 
 class PostFactoProcessor(BiologgerProcessor):
@@ -271,6 +299,10 @@ class PostFactoProcessor(BiologgerProcessor):
         self.batch_velocity_data: list[float] | None = [] if r_exact_mode else None
         # Water temperature from the tag's external sensor, where the export has it.
         self.batch_temperature_data: list[float] | None = [] if r_exact_mode else None
+        # Light readings and their times, on any record that has one (some tags log light on
+        # records without acceleration).
+        self.batch_light_times = array("d")
+        self.batch_light_data = array("d")
         self.batch_timestamps: list[float] | None = [] if r_exact_mode else None
         self.batch_results: dict[str, Any] | None = None  # Store pre-computed results for Pass 2
         self.calibration_complete = False
@@ -512,6 +544,17 @@ class PostFactoProcessor(BiologgerProcessor):
             temp_arr = fill_between_logged(np.array(self.batch_temperature_data, dtype=np.float64))
             if temp_arr is not None:
                 self.batch_results["temperature_c"] = temp_arr
+
+        # Light level: the nearest reading in time, not interpolated, because a flash or a camera
+        # light changes it within one reading.
+        light = nearest_logged(
+            np.asarray(self.batch_timestamps or [], dtype=np.float64),
+            np.asarray(self.batch_light_times, dtype=np.float64),
+            np.asarray(self.batch_light_data, dtype=np.float64),
+            LIGHT_MAX_AGE_S,
+        )
+        if light is not None:
+            self.batch_results["light_level"] = light
 
         # Store velocity if available (with interpolation)
         if self.batch_velocity_data:
@@ -1023,6 +1066,16 @@ class PostFactoProcessor(BiologgerProcessor):
         # causal_sample_hold and off: each record keeps its raw depth, vertical velocity 0.
         return provenance.step("depth", configured.value, dict(RAW_DEPTH_PARAMS))
 
+    def _collect_light(self, timestamp: float, value: float) -> None:
+        """Keeps a light reading and its time, thinning a value repeated between readings."""
+        if math.isnan(value) or math.isnan(timestamp):
+            return
+        times, values = self.batch_light_times, self.batch_light_data
+        if times and values[-1] == value and 0 <= timestamp - times[-1] < LIGHT_REPEAT_S:
+            return
+        times.append(timestamp)
+        values.append(value)
+
     def _get_attachment_angles(self) -> tuple[float | None, float | None]:
         """Get attachment angles (either computed, locked, or None)."""
         if self.computed_attachment_roll_rad is not None:
@@ -1177,6 +1230,17 @@ class PostFactoProcessor(BiologgerProcessor):
                 self.debug_level,
                 self.record_count,
             )
+
+            if self.r_exact_mode:
+                self._collect_light(
+                    timestamp,
+                    safe_float(
+                        get_field(record, '"Light Level"', "Light Level"),
+                        "Light Level",
+                        self.debug_level,
+                        self.record_count,
+                    ),
+                )
 
             # Check for validity (R script filters out NaNs in 'int aX')
             is_valid = (
@@ -1349,6 +1413,9 @@ class PostFactoProcessor(BiologgerProcessor):
 
             if "temperature_c" in res:
                 output["temperature_c"] = res["temperature_c"][idx]
+
+            if "light_level" in res:
+                output["light_level"] = res["light_level"][idx]
 
             for key in ("depth_rate_m_s", "speed_from_depth_m_s", "depth_sigma_m"):
                 if key in res:
