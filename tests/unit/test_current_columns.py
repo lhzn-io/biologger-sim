@@ -16,6 +16,7 @@ import pytest
 from biologger_sim.core.currents import compute_current_drift
 from biologger_sim.core.georef import GeoFix, GeoReference
 from biologger_sim.core.types import CurrentCorrectionConfig, DeadReckoningConfig, SpeedModel
+from biologger_sim.io.data_loader import from_standard_export
 from biologger_sim.io.track_bundle import (
     COLUMNS,
     OPTIONAL_COLUMNS,
@@ -27,6 +28,7 @@ from biologger_sim.processors.lab import (
     PostFactoProcessor,
     fill_between_logged,
     horizontal_fraction,
+    nearest_logged,
 )
 
 T0 = 1_700_000_000.0
@@ -197,6 +199,50 @@ class TestTemperature:
     def test_collected_in_batch_mode(self) -> None:
         proc = PostFactoProcessor(dr_cfg=DeadReckoningConfig(), georef=ORIGIN, r_exact_mode=True)
         assert proc.batch_temperature_data == []
+
+
+class TestLight:
+    def test_takes_the_nearest_reading_and_never_blends(self) -> None:
+        t = np.array([0.0, 0.4, 0.6, 1.0, 5.0, 9.0])
+        out = nearest_logged(t, np.array([0.0, 1.0, 10.0]), np.array([50.0, 95.0, 60.0]), 2.0)
+        assert out is not None
+        # 5.0 s is 4 s from any reading (a recording gap)
+        assert out == pytest.approx([50.0, 50.0, 95.0, 95.0, np.nan, 60.0], nan_ok=True)
+
+    def test_nothing_logged(self) -> None:
+        assert nearest_logged(np.array([0.0, 1.0]), np.array([]), np.array([]), 2.0) is None
+
+    def test_keeps_changes_and_thins_repeats(self) -> None:
+        proc = PostFactoProcessor(dr_cfg=DeadReckoningConfig(), georef=ORIGIN, r_exact_mode=True)
+        # 50 Hz records: 50 held for 1 s, one record at 95, then nothing logged
+        for i, v in enumerate([50.0] * 50 + [95.0] + [float("nan")] * 10):
+            proc._collect_light(i / 50, v)
+        assert list(proc.batch_light_data) == [50.0, 50.0, 95.0]
+        assert list(proc.batch_light_times) == pytest.approx([0.0, 0.5, 1.0])
+
+    def test_column_after_temperature(self, tmp_path: Path) -> None:
+        rows = _rows()
+        rows["temperature_c"] = 20.0
+        rows["light_level"] = np.where(np.arange(len(rows)) % 8 == 0, 95.0, np.nan)
+        prov = Provenance(deployment_id="SYN001", sim_id="syn", run_id="r1")
+        meta = write_bundle(tmp_path, rows, ORIGIN, prov, rate_hz=1.0)
+        names = [c["name"] for c in meta["columns"]]
+        assert names[names.index("temperature_c") + 1] == "light_level"
+        _, cols = read_bundle(tmp_path)
+        assert np.nanmax(cols["light_level"]) == 95.0 and np.isnan(cols["light_level"]).any()
+
+    @pytest.mark.parametrize("name", ["light", "lightlevel"])
+    def test_standard_export_names(self, name: str) -> None:
+        df = pd.DataFrame(
+            {
+                "datetime_utc": ["2022-08-13T02:35:00Z"] * 2,
+                "accelX_total_raw_g": [0.0, 0.0],
+                "accelY_total_raw_g": [0.0, 0.0],
+                "accelZ_total_raw_g": [1.0, 1.0],
+                name: [159.5, np.nan],
+            }
+        )
+        assert from_standard_export(df)["Light Level"].iloc[0] == 159.5
 
 
 class TestDeadReckoningStep:

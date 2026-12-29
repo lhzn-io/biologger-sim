@@ -379,8 +379,7 @@ so where the tag stopped recording it joins the depths on either side of the gap
 ``split_at_gaps`` (the default) the recipe runs on each continuous stretch alone:
 
 - A gap is a time step longer than 1 s between records (2.5 record intervals where records are
-  slower than 2.5 Hz). The exported deployments have steps of at most 0.09 s within a stretch;
-  the only gaps are 19A0564_20250723's ten, of 33 s to 32 min.
+  slower than 2.5 Hz).
 - Each stretch is treated as a whole record: its ends are padded with the edge value and its
   vertical velocity starts at 0. A stretch without a depth reading is NaN.
 - A record without gaps gives the same output with or without it.
@@ -390,6 +389,8 @@ so where the tag stopped recording it joins the depths on either side of the gap
 
 ``strict_r_parity`` turns it off. ``pitch_fused`` handles gaps itself, by integrating no motion
 across them, and splits when it falls back to interpolation.
+
+.. _pitch-fused-depth:
 
 **depth_estimation.algorithm: pitch_fused** (Lab Mode):
 
