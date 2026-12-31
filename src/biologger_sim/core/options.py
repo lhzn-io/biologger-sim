@@ -37,6 +37,8 @@ class Option:
     # How the parity warning names the option and its R value.
     r_name: str = ""
     r_text: str = ""
+    # False: the parity reset warns only when the config set the option, not for its default.
+    warn_on_default: bool = True
     # For an option strict_r_parity leaves alone: what the R script does.
     r_note: str = ""
     # Shown after the default when the mode changes it.
@@ -86,6 +88,17 @@ OPTIONS: tuple[Option, ...] = (
         r_value="acausal_interpolate",
         r_name="depth algorithm",
         r_text="ACAUSAL_INTERP",
+    ),
+    Option(
+        "depth_estimation.split_at_gaps",
+        "acausal_interpolate only: interpolate and average each continuous stretch of the "
+        "record alone, so depth is not blended across a gap in the recording (a time step "
+        "longer than 1 s). The R script works over the sample index and ignores gaps.",
+        (LAB,),
+        r_value=False,
+        r_name="split_at_gaps",
+        r_text="false",
+        warn_on_default=False,
     ),
     Option(
         "calibration.sensor_signs",
@@ -221,17 +234,19 @@ def default_of(path: str) -> Any:
 
 
 def enforce_r_parity(entity: Any) -> None:
-    """Resets every forced option to its R value; each change emits one warning."""
+    """Resets every forced option to its R value; each change emits one warning, except a
+    default the option marks ``warn_on_default=False``."""
     for opt in OPTIONS:
         if not opt.forced or value_of(entity, opt.path) == opt.r_value:
             continue
-        warnings.warn(
-            f"[{entity.sim_id}] strict_r_parity overrides {opt.r_name} to {opt.r_text}.",
-            stacklevel=4,
-        )
+        obj, name = _parent_and_name(entity, opt.path)
+        if opt.warn_on_default or name in obj.model_fields_set:
+            warnings.warn(
+                f"[{entity.sim_id}] strict_r_parity overrides {opt.r_name} to {opt.r_text}.",
+                stacklevel=4,
+            )
         kind = field_type(opt.path)
         is_enum = isinstance(kind, type) and issubclass(kind, Enum)
-        obj, name = _parent_and_name(entity, opt.path)
         setattr(obj, name, kind(opt.r_value) if is_enum else opt.r_value)
 
 

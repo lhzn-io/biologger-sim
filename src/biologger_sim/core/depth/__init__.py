@@ -55,7 +55,8 @@ def estimate_depth(
     ``depth_raw`` is the depth column per record (NaN where the tag logged none), ``t`` the
     record times (s), ``pitch_rad`` the pitch per record and ``speed_prior`` a through-water
     speed (m/s); ``freq`` is the record rate (Hz). The R recipe uses only ``depth_raw`` and
-    ``freq``. ``causal_sample_hold`` and ``off`` return the raw depth with zero vertical
+    ``freq``; with ``cfg.split_at_gaps`` it runs on each continuous stretch of ``t`` alone.
+    ``causal_sample_hold`` and ``off`` return the raw depth with zero vertical
     velocity, as lab mode has always written them. ``pitch_fused`` falls back to the R recipe
     when it has no pitch for every record, no speed prior, fewer than two readings, a pitch
     whose sign disagrees with the depth change, or a median pitch offset beyond
@@ -81,11 +82,10 @@ def estimate_depth(
             "pitch_fused depth fell back to acausal_interpolate: %s", reason
         )
         algorithm = DepthAlgorithm.ACAUSAL_INTERP
-        depth, vertical_velocity = r_interp.interpolate(depth_raw, freq)
-        params = {**r_interp.params(freq), "fallback_from": "pitch_fused", "reason": reason}
+        depth, vertical_velocity, params = _interpolated(cfg, t, depth_raw, freq)
+        params.update(fallback_from="pitch_fused", reason=reason)
     elif algorithm == DepthAlgorithm.ACAUSAL_INTERP:
-        depth, vertical_velocity = r_interp.interpolate(depth_raw, freq)
-        params = r_interp.params(freq)
+        depth, vertical_velocity, params = _interpolated(cfg, t, depth_raw, freq)
     elif algorithm in (DepthAlgorithm.CAUSAL_SAMPLE_HOLD, DepthAlgorithm.OFF):
         depth = np.array(depth_raw, dtype=np.float64)
         vertical_velocity = np.zeros_like(depth)
@@ -99,6 +99,22 @@ def estimate_depth(
         algorithm_used=algorithm,
         params=params,
     )
+
+
+def _interpolated(
+    cfg: DepthConfig, t: ArrayLike | None, depth_raw: ArrayLike, freq: float
+) -> tuple[NDArray[np.float64], NDArray[np.float64], dict[str, Any]]:
+    """The R recipe's depth, vertical velocity and params, split at recording gaps if set.
+
+    The params name the split only when there was one, since it changes nothing otherwise.
+    """
+    params = r_interp.params(freq)
+    if not cfg.split_at_gaps:
+        return (*r_interp.interpolate(depth_raw, freq), params)
+    starts = r_interp.stretch_starts(t, np.size(depth_raw), freq)
+    if len(starts) > 1:
+        params.update(gap_threshold_s=r_interp.gap_threshold_s(freq), stretches=len(starts))
+    return (*r_interp.interpolate_stretches(depth_raw, freq, starts), params)
 
 
 def _pitch_fused(

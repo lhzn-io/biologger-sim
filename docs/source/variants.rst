@@ -74,10 +74,11 @@ Methods every variant shares
 - **Speed.** An assumed constant 1.0 m/s through the water, because the tags carry no speed
   sensor. The ODBA variants are the exception.
 - **Interpolated depth.** Linear between the pressure sensor's readings, then a 5 s moving
-  average, as in the original R scripts. The two pitch variants replace this step. The average runs
-  over records, not time, so where the tag stopped recording it blends the depths on either side
-  for a few seconds: 19A0564_20250723 has two such gaps, with errors up to 36 m. The pitch variants
-  step through a gap by its recorded duration.
+  average, as in the original R scripts. Each continuous stretch of the record is interpolated and
+  averaged alone, so depth is not blended across a gap in the recording
+  (:ref:`split_at_gaps <interpolated-depth-gaps>`). Runs made before that option existed blend the
+  depths on either side of a gap. The two pitch variants replace this step and step through a gap
+  by its recorded duration.
 
 :doc:`tracks` gives the equations and references.
 

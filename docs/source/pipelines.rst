@@ -340,6 +340,7 @@ are required. The ``locked_*`` values have no default.
          depth_estimation:
            algorithm: causal_sample_hold # causal_sample_hold | acausal_interpolate | off
                                          # | pitch_fused (Lab Mode)
+           split_at_gaps: true           # acausal_interpolate: no blending across recording gaps
            pitch_fused:                  # read only with algorithm: pitch_fused
              depth_readings: auto        # auto | raw | held | slope_changes
              speed_prior_m_s: null       # null: dead_reckoning.constant_speed_m_s
@@ -368,6 +369,26 @@ constructor argument, and the pipeline always uses its default of 48 samples (3 
 
 Key Configuration Decisions
 ---------------------------
+
+.. _interpolated-depth-gaps:
+
+**depth_estimation.split_at_gaps** (Lab Mode, ``acausal_interpolate``):
+
+The R recipe fills depth linearly over the sample index and then takes a 5 s mean over records,
+so where the tag stopped recording it joins the depths on either side of the gap. With
+``split_at_gaps`` (the default) the recipe runs on each continuous stretch alone:
+
+- A gap is a time step longer than 1 s between records (2.5 record intervals where records are
+  slower than 2.5 Hz).
+- Each stretch is treated as a whole record: its ends are padded with the edge value and its
+  vertical velocity starts at 0. A stretch without a depth reading is NaN.
+- A record without gaps gives the same output with or without it.
+- The provenance ``depth`` step records ``gap_threshold_s`` and ``stretches`` when the record
+  was split. An ``acausal_interpolate`` track of a deployment with gaps that lacks both was made
+  before the split existed, or with it off.
+
+``strict_r_parity`` turns it off. ``pitch_fused`` handles gaps itself, by integrating no motion
+across them, and splits when it falls back to interpolation.
 
 .. _pitch-fused-depth:
 
@@ -425,6 +446,7 @@ current-corrected tracks. ``strict_r_parity`` resets the algorithm to ``acausal_
 ``true`` sets everything that decides whether the output matches the R scripts, with a warning
 for each setting it changes: ``clock_source: fixed_frequency``, batch-computed attachment angles
 and magnetometer offsets, ``depth_estimation.algorithm: acausal_interp``,
+``depth_estimation.split_at_gaps: false`` (without a warning unless the config sets it),
 ``sensor_signs: r_script``, ``dead_reckoning.constant_speed_m_s: 1.0`` and
 ``dead_reckoning.pitch_projection: false``. It applies in either mode; in Simulation Mode it
 also runs the entity through ``PostFactoProcessor``. Track models and current correction still

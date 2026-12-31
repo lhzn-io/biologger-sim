@@ -48,7 +48,12 @@ VARIANTS: dict[str, tuple[str, bool, str, bool]] = {
     "pin_pp_fused": ("fix_pinned", True, "pitch_fused", False),
     # strict_r_parity puts the R recipe back whatever else is configured.
     "pin_pp_fused_strict": ("fix_pinned", True, "pitch_fused", True),
+    # The input has a recording gap (GAPS), across which interpolated depth must not blend.
+    "pin_gap": ("fix_pinned", False, "acausal_interpolate", False),
 }
+# Records cut from the input to make a gap: 250 s at 16 Hz, from 25.5 m to 38 m.
+GAPS = {"pin_gap": slice(8000, 12000)}
+CSV_HEADER_LINES = 4
 
 # Largest absolute difference allowed per column; others take DEFAULT_ATOL.
 ATOL = {
@@ -68,7 +73,19 @@ DEFAULT_ATOL = 1e-3
 PARAM_RTOL = 1e-3
 
 
-def _config(variant: str) -> dict[str, Any]:
+def _input(variant: str, tmp: Path) -> Path:
+    """The stable period's CSV, or a copy in ``tmp`` without the variant's cut records."""
+    if variant not in GAPS:
+        return STABLE_CSV
+    lines = STABLE_CSV.read_text().splitlines(keepends=True)
+    header, records = lines[:CSV_HEADER_LINES], lines[CSV_HEADER_LINES:]
+    del records[GAPS[variant]]
+    path = tmp / STABLE_CSV.name
+    path.write_text("".join(header + records))
+    return path
+
+
+def _config(variant: str, input_file: Path = STABLE_CSV) -> dict[str, Any]:
     model, pp, depth, strict = VARIANTS[variant]
     return {
         "mode": "LAB",
@@ -80,7 +97,7 @@ def _config(variant: str) -> dict[str, Any]:
                     "tag_id": "RED001_20220812",
                     "sampling_rate_hz": 16.0,
                     "clock_source": "fixed_frequency",
-                    "input_file": str(STABLE_CSV),
+                    "input_file": str(input_file),
                     "strict_r_parity": strict,
                     "calibration": {"sensor_signs": "negated"},
                     "depth_estimation": {"algorithm": depth},
@@ -132,7 +149,7 @@ def _needs_data() -> None:
 
 @pytest.mark.parametrize("variant", sorted(VARIANTS))
 def test_export_matches_golden(variant: str, tmp_path: Path) -> None:
-    run = _export(_config(variant), tmp_path)
+    run = _export(_config(variant, _input(variant, tmp_path)), tmp_path)
     assert run.returncode == 0, run.stderr[-2000:]
     new = bundle_dir(tmp_path / "out")
     golden = GOLDEN / variant
@@ -163,6 +180,13 @@ def test_fused_variants_use_the_filter() -> None:
         depth = next(s for s in meta["pipeline"] if s["step"] == "depth")
         assert (depth["method"], depth["status"]) == ("pitch_fused", "applied"), variant
         assert depth["params"]["depth_readings"] == "raw"
+
+
+def test_gap_variant_splits_depth_at_the_gap() -> None:
+    meta = json.loads((GOLDEN / "pin_gap" / "track.json").read_text())
+    depth = next(s for s in meta["pipeline"] if s["step"] == "depth")
+    assert depth["method"] == "acausal_interpolate"
+    assert depth["params"]["stretches"] == 2
 
 
 def test_export_fails_without_a_bundle(tmp_path: Path) -> None:
