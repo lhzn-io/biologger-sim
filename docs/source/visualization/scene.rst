@@ -143,18 +143,17 @@ is close to dark. Use the in-situ seafloor for views from inside the canyons, an
 for overviews.
 
 .. image:: ../_static/screenshots/canyon_dive.jpg
-   :alt: The swordfish at the bottom of its deepest dive, over a canyon ridge
+   :alt: A swordfish at the bottom of a dive, over a canyon ridge
    :align: center
 
-RED001 reaching the bottom of its deepest dive (610 m), in a run stopped at that moment so
-the trail ends at the animal. ``POST /agent/time {"deepest": true}`` gives the time (28627 s),
-and ``python -m biologger_sim --config ... --stop-at 28627`` ends the stream there. The view
-uses 3x exaggeration, the in-situ seafloor, ``look/fNumber`` 5.6 and a 25 cm trail, with the
-uncertainty band hidden (``POST /agent/layers {"uncertainty": false}``). The HUD is in the
-screen-recording layout of ``POST /agent/showcase {"on": true}``. It shows the telemetry at
-that moment, including 191 m of clearance above the seafloor. (The screenshot predates the
-HUD's current layout, in which telemetry and controls share one column in the viewport's top
-left.)
+A swordfish at the bottom of a dive, in a run stopped at that moment so the trail ends at the
+animal. ``POST /agent/time {"deepest": true}`` gives the time in seconds, and ``python -m
+biologger_sim --config ... --stop-at SECONDS`` ends the stream there. The view uses 3x
+exaggeration, the in-situ seafloor, ``look/fNumber`` 5.6 and a 25 cm trail, with the uncertainty
+band hidden (``POST /agent/layers {"uncertainty": false}``). The HUD is in the screen-recording
+layout of ``POST /agent/showcase {"on": true}``. It shows the telemetry at that moment, including
+the clearance above the seafloor. (The screenshot predates the HUD's current layout, in which
+telemetry and controls share one column in the viewport's top left.)
 
 Trail
 -----

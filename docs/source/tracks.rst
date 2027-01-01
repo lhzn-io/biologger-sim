@@ -139,8 +139,8 @@ How biologger-sim obtains the current
    from NECOFS's own triangles. The levels are fine near the surface because NECOFS's top
    layers are 1 to 2 m thick and its summer shear is strong there: uniform 10 m levels, used
    until 2026-12-04, differed from NECOFS's own profiles by a median 6.0 cm/s (p95 20 cm/s) in
-   the top 25 m, which over WHOI.001's 1.8 days added 1.24 km of drift. With the bands it is
-   a median 0.3 cm/s (p95 1.3 cm/s), most of it the regrid's horizontal part.
+   the top 25 m. With the bands it is a median 0.3 cm/s (p95 1.3 cm/s), most of it the regrid's
+   horizontal part.
 4. biologger-sim interpolates the samples linearly in time back to every record. It integrates
    them over the same time steps as dead reckoning, so the drift and the animal's swimming
    share one clock.
@@ -169,9 +169,9 @@ step is recorded as failed with the error. The export still completes.
 velocity in z), it is sampled with :math:`(u, v)` and exported as ``current_up_m_s``. It does
 not move the track: the depth comes from the pressure sensor (with ``pitch_fused``, from the
 sensor and the animal's pitch), not from the currents. It is there to read beside the
-animal's own climb and descent. Along RED001 it is about 0.1 cm/s at the median and 0.5 cm/s at
-most, against a horizontal current of about 7 cm/s; over the shelf break the model reaches a
-few cm/s. The ``current_correction`` step records ``vertical`` (whether the parent had one).
+animal's own climb and descent. It is usually far smaller than the horizontal current; over the
+shelf break the model reaches a few cm/s. The ``current_correction`` step records ``vertical``
+(whether the parent had one).
 
 Configuration (post-facto mode):
 
@@ -222,15 +222,13 @@ Two regional models cover the Northeast shelf break, each on its own grid:
      - Yes, forcingkit's first choice on the Northeast shelf
      - No, because forcingkit does not offer it for trajectories
 
-The forcing stores cut for the RED001 swordfish deployment cover an area about 50 km on a side at
-the shelf break, read on the models' native grids for 11 to 14 August 2022. Over that area NECOFS
-has about 1200 triangles with a median edge of about 1.5 km. DOPPIO covers the same area with
-about 10 by 10 cells. Neither model resolves a canyon a few kilometers wide well. NECOFS has a
-few triangles across such a canyon, and DOPPIO has none. Canyon-scale features in NECOFS, such
-as a closed eddy at a canyon mouth, may come from steep sigma layers over steep topography. Do
-not treat them as established without observations. Neither model is a measurement. Credit
-NECOFS/UMASSD (SMAST, UMass Dartmouth) and the Rutgers University Ocean Modeling Group (DOPPIO)
-wherever their currents are shown.
+Over an area about 50 km on a side at the shelf break, NECOFS has about 1200 triangles with a
+median edge of about 1.5 km. DOPPIO covers the same area with about 10 by 10 cells. Neither model
+resolves a canyon a few kilometers wide well. NECOFS has a few triangles across such a canyon, and
+DOPPIO has none. Canyon-scale features in NECOFS, such as a closed eddy at a canyon mouth, may
+come from steep sigma layers over steep topography. Do not treat them as established without
+observations. Neither model is a measurement. Credit NECOFS/UMASSD (SMAST, UMass Dartmouth) and
+the Rutgers University Ocean Modeling Group (DOPPIO) wherever their currents are shown.
 
 .. The label keeps links to this section's former title working (the portal's compare page used it).
 
@@ -253,37 +251,28 @@ current. The correction therefore samples in passes:
    not settled by then, biologger-sim keeps it and logs a warning.
 
 .. figure:: figures/current-passes.png
-   :alt: Four panels of the RED001 track and a bar chart. In each panel a gray dashed line is
+   :alt: Four panels of an example track and a bar chart. In each panel a gray dashed line is
          where that pass read the current, blue arrows are the current, and a red line is the
          track the pass placed. The bars fall from 17.0 km to 15 m over five passes.
 
-   RED001, pinned, NECOFS current: where each pass reads the current (gray, dashed) and the
-   track it places (red), in kilometers from the start fix, with the same moment (3, 6 and 9 h
+   An example track, pinned, NECOFS current: where each pass reads the current (gray, dashed) and
+   the track it places (red), in kilometers from the start fix, with the same moment (3, 6 and 9 h
    after the start fix) joined on both, and the largest move of the placed track per pass
    (``pass_shift_max_m``).
 
-Multi-day tracks need many passes: the move shrinks by a roughly constant factor per pass, so
-the 19A0564 whale shark pinned track (about 2.5 days) settled in 22 passes and the WHOI.001
-pinned track in 13. A pass whose track has moved samples new forcing stores, and the client
-keeps every one it fetches, so the 22 passes cached about 40 GB. Point ``cache_dir`` at a disk
-with room for that, and clear it after the export.
+Multi-day tracks need many passes: the move shrinks by a roughly constant factor per pass, and
+pinned tracks of 1.8 and 2.5 days settled in 13 and 22 passes. A pass whose track has moved
+samples new forcing stores, and the client keeps every one it fetches, so the 22 passes cached
+about 40 GB. Point ``cache_dir`` at a disk with room for that, and clear it after the export.
 
 The ``current_correction`` step records ``passes``, ``pass_shift_max_m``, ``convergence_m`` and
 ``converged``. ``pass_shift_max_m`` is the largest move of the placed track in each pass, and the
 first move is measured from the through-water track. Setting ``max_passes: 1`` reproduces the
 correction used before 2026-11-18, which made a single pass along the through-water track.
 
-For the RED001 swordfish deployment, the single pass sampled NECOFS up to 17.0 km (median
-11.6 km) away from the final pinned track. That pass applied 6.7 km of drift toward 262 degrees,
-and pinning then turned the track by 57.0 degrees and scaled it by 1.14.
-
-With multiple passes, the pinned track settles after five passes (the placed track moved
-17.0 km, 3.7 km, 408 m, 110 m and 15 m). The drift over the deployment is then 0.57 km toward
-191 degrees. Pinning turns the track by 93.6 degrees and scales it by 1.31, close to the
-91.3 degrees and 1.33 obtained without the current. The current correction therefore changes
-RED001's pinned track only a little. Most of the heading correction is the tag's own bias. The
-dead-reckoned variant (``dr_cur``) settles after four passes with 6.6 km of drift, because its
-positions stay on the through-water path plus the drift.
+A single pass can read the current far from the animal. In the figure's example it sampled NECOFS
+up to 17.0 km from the settled track and applied 6.7 km of drift, against 0.57 km once the passes
+settled.
 
 ``scripts/current_sampling_offset.py`` measures the distance between a placed track and the
 through-water track. With ``--forcingkit-url``, the script also re-samples the current along the
@@ -506,19 +495,19 @@ linearly between hours. Vector differences (cm/s):
      - 0 to 25 m, 95th pct.
      - Below 300 m, median
      - Below 300 m, 95th pct.
-   * - RED001 (1,058 samples)
+   * - Track A (1,058 samples)
      - 3.4
      - 11.9
      - 0.4
      - 2.6
-   * - WHOI.001_20250827 (5,160 samples)
+   * - Track B (5,160 samples)
      - 2.4
      - 11.8
      - 0.3
      - 0.9
 
 Below 100 m the two agree to within about 1 cm/s at the median. In the top 100 m they differ by
-2 to 5 cm/s at the median, and at the 95th percentile by up to 18 cm/s (RED001, 25 to 100 m),
+2 to 5 cm/s at the median, and at the 95th percentile by up to 18 cm/s (track A, 25 to 100 m),
 against median applied currents of 7 and 28 cm/s. Two causes were ruled out:
 
 - Shifting the field by 30 or 60 minutes makes the agreement worse.
