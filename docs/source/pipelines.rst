@@ -394,31 +394,29 @@ across them, and splits when it falls back to interpolation.
 
 **depth_estimation.algorithm: pitch_fused** (Lab Mode):
 
-The depth sensors on these tags read about once a second in steps of 0.5 m (RED001) to 1 m
-(the 2026 swordfish tags), so depth interpolated between readings changes only after the
-animal has moved a step. ``pitch_fused`` predicts depth from the animal's motion, swim speed
-times the sine of pitch, at the record rate, and corrects it at each reading with an extended
-Kalman filter; a Rauch-Tung-Striebel pass then smooths it backward over the whole record
-(``core/depth/pitch_fused.py``). The state is depth, swim speed along the body axis and a pitch
-offset (the tag's mounting error and the angle of attack); the speed relaxes toward
-``speed_prior_m_s`` while the animal swims level and its speed cannot be observed.
+Tag depth sensors can read about once a second in steps of 0.5 to 1 m, so depth interpolated
+between readings changes only after the animal has moved a step. ``pitch_fused`` predicts depth
+from the animal's motion, swim speed times the sine of pitch, at the record rate, and corrects it
+at each reading with an extended Kalman filter; a Rauch-Tung-Striebel pass then smooths it
+backward over the whole record (``core/depth/pitch_fused.py``). The state is depth, swim speed
+along the body axis and a pitch offset (the tag's mounting error and the angle of attack); the
+speed relaxes toward ``speed_prior_m_s`` while the animal swims level and its speed cannot be
+observed.
 
 - Readings: the depth column comes in three forms, and each has its mode.
 
-  - ``raw``: the records that hold a depth value, for a column NaN between readings (the
-    R-era exports, RED001).
+  - ``raw``: the records that hold a depth value, for a column NaN between readings.
   - ``held``: the start of each run of equal values, for a column that holds each reading
-    until the next (the 2025 swordfish exports: 25 records per reading at 25 Hz, steps of
-    about 0.04 m). A run spanning several readings gets one reading per reading interval.
+    until the next (for example 25 records per reading at 25 Hz). A run spanning several readings
+    gets one reading per reading interval.
   - ``slope_changes``: the slope breaks plus one reading per interval along straight runs,
-    for a column interpolated between readings (the 2026 swordfish exports).
+    for a column interpolated between readings.
 
   ``auto`` (the default) picks ``raw`` when at most half the records hold a value; else
   ``held`` when the value changes, at the median, only every 3 records or more; else
-  ``slope_changes``. ``held`` and ``slope_changes`` skip any records left NaN
-  (WHOI.001_20260728 has 176 at its start). On a held column ``slope_changes`` finds no
-  slope breaks and no sensor step, so the run falls back (below) rather than read 1 s filler
-  points as exact readings.
+  ``slope_changes``. ``held`` and ``slope_changes`` skip any records left NaN. On a held column
+  ``slope_changes`` finds no slope breaks and no sensor step, so the run falls back (below) rather
+  than read 1 s filler points as exact readings.
 - A reading's variance is ``step^2 / 12 + sigma_sensor_m^2``, with ``step`` measured from the
   readings. With ``surface_censor``, a 0 m reading only says the animal is shallower than one
   step.
@@ -437,9 +435,9 @@ offset (the tag's mounting error and the angle of attack); the speed relaxes tow
 On a synthetic yo-yo diver (0.6 m/s, readings once a second on a 1 m grid) the fused depth
 has 0.09 m RMS error against 0.11 m for interpolation, and a largest error of 0.27 m against
 0.42 m; it recovers the speed within 1% and the pitch offset within 0.1 deg
-(``tests/unit/test_depth_pitch_fused.py``). On RED001's stable period it finds 0.54 m/s and a
--0.9 deg offset. Depth feeds the current correction, so ``pitch_fused`` also changes
-current-corrected tracks. ``strict_r_parity`` resets the algorithm to ``acausal_interpolate``.
+(``tests/unit/test_depth_pitch_fused.py``). Depth feeds the current correction, so ``pitch_fused``
+also changes current-corrected tracks. ``strict_r_parity`` resets the algorithm to
+``acausal_interpolate``.
 
 **strict_r_parity**:
 
@@ -495,8 +493,8 @@ without angles turns by its yaw only, with a warning. Lab Mode ignores these per
          locked_attachment_pitch_deg: 20.4
 
 **Finding the moves: detect-mounts.** ``python -m biologger_sim detect-mounts --input
-<standard export>`` reads the record in chunks to 1 Hz means (WHOI.001_20260728, 37.4 M rows at
-50 Hz: 10 s and 1.2 GB on garnet), then:
+<standard export>`` reads the record in chunks to 1 Hz means (37.4 M rows at 50 Hz took 10 s and
+1.2 GB), then:
 
 1. Segments the 10 min median gravity direction (static acceleration as a unit vector) by
    optimal partitioning: least-squares cost in units of the long-run noise variance (inflated
@@ -522,10 +520,9 @@ without angles turns by its yaw only, with a warning. Lab Mode ignores these per
 
 It prints the ``calibration`` block, with one ``mount_segments`` entry per turn (tilts
 commented out unless ``--include-tilts``) carrying the mount's attachment angles for
-Simulation Mode, and the evidence tables. On WHOI.002_20260626 it
-finds the move at 2026-07-03 09:58 UTC (127 deg; yaw 185 before, 55 after; sign agreement 1.00
-on both sides under their own mounts, 0.24 after under the old one; speed 0.63 and 0.76 m/s).
-The sensor signs must match the run config (``--sensor-signs``).
+Simulation Mode, and the evidence tables. At a turn, expect the sign agreement to be near 1 on
+each side under that side's mount, and low on the after side under the before mount. The sensor
+signs must match the run config (``--sensor-signs``).
 
 **dead_reckoning.speed_model** (Simulation Mode only, because Lab Mode always uses
 ``constant_speed_m_s``):

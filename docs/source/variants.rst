@@ -141,10 +141,10 @@ pin_pitch_depth
 ---------------
 
 ``pin`` with depth estimated from the animal's pitch as well as the pressure sensor. The sensor
-reads about once a second, in steps of 1 m on the 2026 swordfish tags, so interpolated depth
-starts to change seconds after the animal has nosed down. Here a Kalman filter predicts
-depth from swim speed times the sine of pitch at the full sensor rate, corrects the
-prediction at each reading, then smooths backward over the record.
+reads about once a second, in steps of up to 1 m, so interpolated depth starts to change seconds
+after the animal has nosed down. Here a Kalman filter predicts depth from swim speed times the
+sine of pitch at the full sensor rate, corrects the prediction at each reading, then smooths
+backward over the record.
 
 - Differs from ``pin`` in depth only. The horizontal track is the same.
 - Adds columns: ``speed_from_depth_m_s``, the swim speed the filter recovers from the dives, and
@@ -187,6 +187,6 @@ Earlier exports (-postfacto)
 ----------------------------
 
 The first exports, from 2026-11-13, are named for the tag and end in ``-postfacto``. They carry no
-record of their steps. The three still in use (WHOI.003, WHOI.008 and WHOI.009, tagged
-2022-08-10) are a straight line in time between the two fixes (``fix_interpolation``), with the
-tag's depth and orientation drawn along it. The line says nothing about the path between the fixes.
+record of their steps. Those still in use are a straight line in time between the two fixes
+(``fix_interpolation``), with the tag's depth and orientation drawn along it. The line says
+nothing about the path between the fixes.
